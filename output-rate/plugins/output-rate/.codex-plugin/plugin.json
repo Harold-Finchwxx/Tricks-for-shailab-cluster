@@ -1,0 +1,14 @@
+{
+  "name": "output-rate",
+  "version": "0.1.0",
+  "description": "显示最近一次模型输出的 token/s。",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Output rate",
+    "shortDescription": "输出 tok/s",
+    "longDescription": "从本机 Codex 和 qodercn 会话日志计算最近一次输出速率。",
+    "developerName": "local",
+    "category": "Developer Tools",
+    "capabilities": ["Instructions"]
+  }
+}

@@ -1,8 +1,19 @@
 # Humanize-Qoder 使用说明（中文）
 
-在 T 集群上通过 Codex 使用 **Humanize-Qoder** 插件：由 **Codex 写代码**，**qoderclicn（Qwen3.7-Max）独立 review**，形成 RLCR 迭代循环。
+在 T 集群上通过 Codex 使用 **Humanize-Qoder** 插件：由 **Codex 写代码**，**qoderclicn（模型由 Humanize 配置解析）独立 review**，形成 RLCR 迭代循环；当前用户级通用缺省为 `zhipu/cp/GLM-5.3-Flash:high`。
 
 **安装与 hooks 修复**见 [codex_humanize_setup.md](codex_humanize_setup.md)。本文只讲**怎么用**。
+
+## 语言输出约束
+
+Codex、Qoder 和 Humanize 生成的回复、报告、总结、计划、评审和说明文档等面向人浏览的自然语言内容，默认使用简体中文；仅当用户明确要求其他语言时例外。代码、标识符、commit message、机器可读字段和既有项目约定内容仍按项目惯例处理，必要的外文原文应附中文说明。
+
+## 默认贡献仓库
+
+Humanize 框架代码、方法论建议、issue、PR 与 release 默认写入/提交到
+`Harold-Finchwxx/humanize-codex-qoder`。除非用户明确指定其他仓库，不得把上游
+仓库作为默认写目标；上游仓库仍可只读参考。方法论分析阶段经用户同意提交 issue
+时，也使用这一默认仓库。
 
 ---
 
@@ -83,7 +94,7 @@ humanize-rlcr docs/plan.md
 
 ```bash
 codex-cn          # 国产模型（推荐日常）
-codex             # GPT-5.5 + CloseAI
+codex             # GPT-5.5 + 统一代理
 ```
 
 安装或修改 hooks 后必须**新开一个 Codex 会话**。
@@ -349,14 +360,24 @@ codex --ask-for-approval never --sandbox danger-full-access
 ##### humanize24 的 Codex 专用出口
 
 在 T 集群上，`humanize24` 直接执行 Codex 二进制，不经过 `.bashrc` 的 `codex()`
-函数。必须确保启动器专用代理指向 CloseAI，而不是通用 Authentik 出口：
+函数。启动器专用代理 `HUMANIZE24_CODEX_PROXY` 与通用 `PROXY_URL` 都是统一代理 `proxy.pjlab.org.cn:23128`。
+国产模型请用并列命令 `humanize24-cn`（默认 `codex --profile domestic`，走
+Authentik / `PROXY_URL`，并在需要时拉起 `127.0.0.1:8786` 网关）：
+
+```bash
+humanize24-cn doctor --project /path/to/project
+humanize24-cn start --project /path/to/project --plan docs/plan.md
+```
+
+GPT 入口同样是统一代理：
 
 ```bash
 export HUMANIZE24_CODEX_PROXY="$CLOSEAI_PROXY_ADDR"
 humanize24 doctor --project /path/to/project
 ```
 
-`doctor` 应显示 `[OK] codex-proxy: http://closeai-proxy.pjlab.org.cn:23128`。
+`doctor` 应显示的 `codex-proxy` 主机名为 `proxy.pjlab.org.cn:23128`。
+`HUMANIZE24_CODEX_PROXY` 与 `PROXY_URL` 是同一条统一代理，qoderclicn 也用它。
 该值只注入 Codex 子进程且不写入 state；qoderclicn Stop hook 仍使用自己的
 Authentik 代理配置。
 
@@ -447,7 +468,7 @@ humanize-cancel-rlcr-loop
 
 ```bash
 ask-codex "这个缓存策略在高并发下有什么风险？"
-ask-codex --qoder-model Qwen3.7-Max --qoder-effort xhigh "审查 API 设计"
+ask-codex --qoder-model zhipu/cp/GLM-5.3-Flash --qoder-effort max "审查 API 设计"
 ```
 
 输出保存在 `.humanize/skill/<timestamp>/`（`input.md`、`output.md`、`metadata.md`）。
@@ -486,9 +507,11 @@ humanize monitor codex     # ask-codex / qoder 咨询
 |----|--------|------|
 | `codex_model` | `gpt-5.5` | 实现侧模型元数据 |
 | `codex_effort` | `high` | 实现侧 reasoning effort |
-| `qoder_review_model` | `Qwen3.7-Max` | RLCR review 模型 |
-| `qoder_review_effort` | `xhigh` | RLCR review 力度 |
-| `qoder_consult_model` | `Qwen3.7-Max` | ask-codex 模型 |
+| `qoder_default_model` | `zhipu/cp/GLM-5.3-Flash` | 所有 qoder 角色的通用缺省模型 |
+| `qoder_default_effort` | `high` | 所有 qoder 角色的通用缺省力度 |
+| `qoder_review_model` | 未设置 | 可选：仅覆盖 RLCR review 模型 |
+| `qoder_review_effort` | 未设置 | 可选：仅覆盖 RLCR review 力度 |
+| `qoder_consult_model` | 未设置 | 可选：仅覆盖 ask-codex 模型 |
 | `gen_plan_mode` | `discussion` | `discussion` 或 `direct` |
 | `agent_teams` | `false` | 默认是否开 Agent Teams |
 | `alternative_plan_language` | `""` | 如 `zh` 生成中文 plan 变体 |
@@ -496,24 +519,21 @@ humanize monitor codex     # ask-codex / qoder 咨询
 **不必手改 JSON 的指定方式（推荐）：**
 
 ```bash
-# 仅本次 RLCR 会话（写入该次 state.md，Stop hook 会传给 qoder）
-humanize-rlcr plans/foo.md --qoder-model deepseek/deepseek-v4-flash-pg --qoder-effort high
+# 使用配置中的通用缺省值
+humanize-rlcr plans/foo.md --qoder-effort max
 
-# 与 Qoder TUI 一致可用 max（比 xhigh 更高）
-humanize-rlcr plans/foo.md --qoder-model deepseek/deepseek-v4-flash-pg:max
-
-# 本次会话 + 写入项目 .humanize/config.json（以后本仓库默认用它）
-humanize-rlcr plans/foo.md --qoder-model deepseek/deepseek-v4-flash-pg --persist-qoder-config
-
-# 不启动 RLCR，只改「本项目」默认 review 模型（也可热补丁当前 state.md）
-bash ~/.agents/skills/humanize/scripts/set-qoder-review-model.sh deepseek/deepseek-v4-flash-pg max
+# 单次会话临时覆盖（不会改写配置）
+humanize-rlcr plans/foo.md --qoder-model vendor/new-model:max
 ```
 
 环境变量（启动 setup 时生效）：`HUMANIZE_QODER_REVIEW_MODEL`、`HUMANIZE_QODER_REVIEW_EFFORT`。
 
 qoder effort 合法值与 `qoderclicn --reasoning-effort` 对齐：`none|low|medium|high|xhigh|max`（TUI 里 DeepSeek 的 **max** 即此处 `max`，不是 Codex 的 `xhigh`）。
 
-优先级（review 模型）：**CLI `--qoder-model` > 环境变量 > 项目/用户 config > 插件默认**。
+`zhipu/cp/GLM-5.3` 会解析为 qoderclicn 的 `zhipu/glm5.3-cp`；未显式覆盖时同样继承通用默认 `high`。当前该服务始终启用思考，必须使用 `low`、`high` 或 `max`，不得自动降为 `none`。
+
+解析优先级（review 模型）：**CLI `--qoder-model` > 环境变量 > role-specific 项目/用户配置 > `qoder_default_model` 项目/用户配置 > 插件 fallback**。
+通常只需修改用户配置中的 `qoder_default_model` / `qoder_default_effort`，即可让所有未单独覆盖的角色随新模型一起切换。
 
 **项目级覆盖**示例（`.humanize/config.json`）：
 
@@ -521,8 +541,8 @@ qoder effort 合法值与 `qoderclicn --reasoning-effort` 对齐：`none|low|med
 {
   "codex_model": "deepseek-v4-flash",
   "codex_effort": "high",
-  "qoder_review_model": "Qwen3.7-Max",
-  "qoder_review_effort": "xhigh"
+  "qoder_default_model": "zhipu/cp/GLM-5.3-Flash",
+  "qoder_default_effort": "high"
 }
 ```
 
@@ -589,7 +609,7 @@ export QODERCLICN_APPEND_SYSTEM_PROMPT="你的系统提示"
 | 场景 | 建议 |
 |------|------|
 | 日常实现用国产模型 | 先 `codex-cn`，TUI `/model` 选 DeepSeek 等；RLCR 实现走当前 Codex 会话模型 |
-| 实现用 GPT | `codex` + CloseAI |
+| 实现用 GPT | `codex` + 统一代理 |
 | Humanize 插件技能 | `/skills` 选 `humanize-codex-qoder:*` |
 | 中文输入困难 | Windows 换微软拼音（勿用搜狗）；或粘贴 / `codex-cn-ask` |
 | hooks 报警 | `bash ~/tricks-for-cluster/fix_humanize_codex_hooks.sh` |
@@ -632,3 +652,50 @@ export QODERCLICN_APPEND_SYSTEM_PROMPT="你的系统提示"
 - [openai_claude_proxy_notes.md](openai_claude_proxy_notes.md) — Codex 代理、中文回复与输入
 - [codex_domestic_models_setup.md](codex_domestic_models_setup.md) — `codex-cn` 国产模型
 - 上游英文：`~/.codex/.tmp/marketplaces/humanize-codex-qoder/docs/usage.md`
+
+### 2026-10-08：原生 RLCR 中文长提示参数限制修复
+
+- RoboAtom 论文接手循环实现验收已通过并进入文稿审查，调用在启动前返回 126 / Argument list too long。失败 effective prompt 为 96,950 字符、171,596 字节；C.UTF-8 下旧 `${#QODER_DIRECT_PROMPT}` 按字符计数，漏过 102,400 阈值。
+- 已对当前直接安装运行时 `/root/.agents/skills/humanize/scripts/ask-qoder.sh` 做一行修复：保护条件改用 `wc -c < "$EFFECTIVE_PROMPT_FILE"`，沿用已有短指令读取完整提示文件的降级路径。未改循环状态、审查结果、模型或密钥；未写上游仓库。
+- 模拟 CLI 检查覆盖短提示、长 ASCII 和长中文；旧版本长中文复现 exec 126，新版本三类全部通过，原始 payload 保持一致；`bash -n` 通过。真实原生审查由 Stop hook 重试，不能把模拟回归当作模型审查已通过。
+- 可恢复补丁位于个人目录 `patches/humanize-ask-qoder-utf8-bytes-20261008.patch`；项目内记录位于 RoboAtom 论文项目 `.humanize/rlcr/2026-10-08_03-39-56/runtime-fixes/`。运行时重装/迁移后可用 `patch -p1 -d /root/.agents/skills/humanize < <补丁路径>` 恢复，先确认对应旧条件仍存在。正式源码 backport 默认目标为 `Harold-Finchwxx/humanize-codex-qoder`，本次仅修复本地执行阻塞，未提交或推送框架源码。
+- **待镜像保存/生产备份**：此次改动在 `/root`，开发机重启或技能重装可能丢失，须保存镜像或备份；个人 PVC 补丁已保留。
+
+
+### 2026-10-09：humanize24 已加载会话的命名权限漂移
+
+InternData-S1-multiview 原会话的 launcher 参数为 `danger-full-access`，但共享 app-server 中实际命名权限配置变成 `:workspace`（网络关闭、`.git` 只读）。外部真实 ClusterX 查询和 Git 临时写入通过，原会话内部失败。仅重启 TUI 或再次传 legacy sandbox 参数没有恢复；旧轮次在 TUI 退出后仍运行，legacy `sandboxPolicy` 更新也仍被命名配置覆盖。
+
+本机 daemon 0.162.0 的实际恢复方法：仅中断目标线程的旧受限轮次，通过 `thread/settings/update` 显式设置 `permissions=:danger-full-access` 与 `approvalPolicy=never`，读回 `activePermissionProfile` 与 `sandbox`，再用原 UUID 恢复并在会话内部实测 ClusterX / Git。没有重启 daemon、影响其他线程、改 DNS 或放宽真实文件权限；该做法仅用于已授权的原会话权限恢复，不代表可自行扩大其他任务权限。`--no-daemon` 本次因 workspace routing discovery 失败未采用。
+
+恢复证据与临时入口在项目 `.humanize/ops/20261009-permission-recovery/`。没有活动 RLCR 的已停止工作流不能用公开 `humanize24 resume`；本次临时入口调用既有监督器、沿用同一项目租约和原 UUID，不改循环 state。`WORKFLOW_STOPPED` 指历史 RLCR，不等于当前 child 死亡；没有活动 RLCR 时 child 退出不会自动重启。后续若其他客户端将该线程重新选择为受限配置，需重新检查，而不能把 launcher 参数当成有效权限。
+
+
+## 2026-10-14 Humanize本地代理参数保护
+实际发现qoder timeout/env进程参数携带代理认证，已将本地qoder-cli.sh代理传递改为父shell环境export，ask-qoder日志隐藏认证。模型与RLCR状态未改。bash语法与无真实凭据的dummy检查通过；私有patch保存在 /wangxuanxu/tricks-for-cluster/humanize-private-proxy-env-20261014/runtime.patch。尚未向外发布框架更改，默认贡献目标仍为Harold-Finchwxx/humanize-codex-qoder。系统盘安装需镜像保存；PVC补丁可供重建恢复。
+
+
+### 2026-11-04：禁止零工作维持与无后继自动续接
+
+用户明确要求消除反复等待空循环。零新增可验证工作的登记轮统一STALLED，诚实等待、进程存活、doctor通过或零GPU不算推进。阻塞只记录一次及具名触发器；无事件不反复提交同义记录、哈希审计或菜单，官方hook仍要求回合时如实判停滞并让真实断路器生效，不手改state。停滞退出不是maxiter，不能借自动续接复活。上限轮数不是必须跑满的任务量。
+
+当前项目在AGENTS及scripts/research_progress_gate.py落地证据必要条件检查，并在scripts/research_cycle.py renew增加协议/源码/指定模型审批绑定门；没有经过审查的可执行后继时，即使真实maxiter也拒绝续开等待周期。15项针对性测试通过，原生共享Stop hook未修改，机器检查不能代替实质评审或证明科学贡献。普通探索授权保持，字段缺失仅阻塞依赖它的比较，资产盘点先由执行者承担。
+
+官方doctor仅证明基础依赖通过；安全修复需实际读回状态改善，不能把旧外层状态与当前原生循环混称。若resume会另起监督器、arm需真人确认且不解除安全门，在不建第二监督器等约束下归档限制，不能冒已恢复或以该事实无限维护。本次未修改框架源码或系统盘配置，无新镜像保存要求。框架级后续贡献默认Harold-Finchwxx/humanize-codex-qoder，未获授权不外发。
+
+## 2026-11-09：Humanize 2.0.4全局更新完成
+
+已按用户确认完成本机官方安装，来源Harold-Finchwxx/humanize-codex-qoder/main f806f0a，保留原本机代理认证argv/日志保护及长中文提示按字节计阈值两类修复，因此声明为2.0.4+本地保护，不冒称裸main。8个配套技能齐全，131个运行时文件与已验收候选一致；现有用户模型、代理及其他配置值与原三份配置文件字节完全保留。
+
+经用户明确同意，9个Codex及评审辅助工作进程临时冻结0.577秒并恢复原PID；监督器保持运行，没有结束会话、控制GPU作业或编辑循环state。首次真实目录原子交换EXDEV失败和监督器冻结前置检查失败都保留，未冒称通过。升级前后私有持久备份齐全（升级后143文件），备份与配置正文未进Git/日志。
+
+候选隔离完整矩阵1793通过/0失败/0跳过，6个合成保护用例通过；本机API的hooks/list确认Humanize Stop hook enabled/trusted且hash不变，runner帮助及隔离空项目hook通过。没有真实模型调用或新评测、新RLCR；不能据此宣称外部模型服务可用。
+
+交接证据位于工作区project/humanize-codex-qoder/outputs/issue-56/runtime-upgrade/upgrade-summary.json；敏感备份位置仅记同目录本地local-backup-index.json，不提交。后续重装须保留retained-protections.patch，不裸覆盖丢失既有保护。新技能在后续回合使用。
+
+**待镜像保存/正式生产备份**：系统侧/root/.agents/skills已更新，前后私有PVC备份完成；请保存开发机镜像或确认正式生产备份，以便重启/迁移后恢复。用户级模型及effort缺省值本次未改，以现有配置为准。
+
+
+## 新版 hmz 并行环境（2026-11-27）
+
+本机新增独立 `hmz` / `hmz24` / `hmz24-cn`，原 Humanize 和旧会话保留。配置、使用、真实测试和未验证边界见 [hmz 个性化迁移](hmz_personal_migration_zh.md)。用户明确选择新版时使用新入口，不自动把活动旧RLCR转换成新epic；完整验收状态以项目 progress.md 为准。

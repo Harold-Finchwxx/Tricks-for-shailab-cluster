@@ -1,0 +1,6 @@
+{
+  "name": "output-rate",
+  "version": "0.1.0",
+  "description": "显示最近一次模型输出的 token/s。",
+  "skills": "./skills/"
+}

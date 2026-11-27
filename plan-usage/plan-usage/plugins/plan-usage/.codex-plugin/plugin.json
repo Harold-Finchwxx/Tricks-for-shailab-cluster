@@ -1,0 +1,14 @@
+{
+  "name": "plan-usage",
+  "version": "0.1.0",
+  "description": "按模型查看 Codex、GLM、Kimi 订阅在 5 小时、每周和每月窗口里的用量。",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Plan usage",
+    "shortDescription": "分模型套餐用量",
+    "longDescription": "查询各家订阅的 5 小时、每周、每月限额，并在窗口内按模型列出 token。",
+    "developerName": "local",
+    "category": "Developer Tools",
+    "capabilities": ["Instructions"]
+  }
+}

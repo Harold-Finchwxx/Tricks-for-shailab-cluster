@@ -1,0 +1,11 @@
+--- a/scripts/ask-qoder.sh
++++ b/scripts/ask-qoder.sh
+@@ -420,7 +420,7 @@
+ # Linux's per-argv string cap, so pass a short instruction that asks Qoder to
+ # read the project-local input artifact that already contains the full prompt.
+ QODER_DIRECT_PROMPT="$QODER_PROMPT"
+-if [[ ${#QODER_DIRECT_PROMPT} -gt 102400 ]]; then
++if [[ $(wc -c < "$EFFECTIVE_PROMPT_FILE") -gt 102400 ]]; then
+     QODER_DIRECT_PROMPT="Read $EFFECTIVE_PROMPT_FILE, then execute the full prompt in that file. Return only the final answer requested by that prompt."
+     echo "ask-qoder: prompt is large; asking $QODER_CLI_DISPLAY_NAME to read $EFFECTIVE_PROMPT_FILE" >&2
+ fi

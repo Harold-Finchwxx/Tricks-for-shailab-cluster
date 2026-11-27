@@ -54,6 +54,13 @@ Agent 提交训练、评测、数据处理等异步长任务后，任务责任�
 除非用户明确要求暂停、停止或移交，Agent 必须持续监控至上述终态，并向用户报告
 最终结果或真实阻塞原因。
 
+### 1.4 模型与数据下载路径
+
+Hugging Face 与 ModelScope 的集群直连、镜像、认证、断点续传和验收规则统一见
+`/wangxuanxu/tricks-for-cluster/data_download_acceleration.md`。Agent 不应把下载器退出成功
+当作资产可用；正式资产还须通过官方大小/哈希、必需文件清单以及必要的加载 smoke。
+此规则同步约束 Codex、Qoder 和 Humanize。
+
 ---
 
 ## 2. 系统镜像体积限制 vs 大目录存放
@@ -158,9 +165,19 @@ EOF
 
 ## 5. 当前 Humanize 用户级默认配置
 
-自 2026-08-19 起，`/root/.config/humanize/config.json` 中所有 qoderclicn 角色（review、consult、research、compliance、selector）默认使用第三方模型 `deepseek/deepseek-v4-flash-pg`，reasoning effort 为 `max`。该 model ID 对应 Qoder CLI 的 `DeepSeek-V4-Flash (DeepSeek)`，模型侧配置为 1M context。
+Humanize 框架代码、方法论建议、issue、PR 与 release 的默认写入/提交目标为
+`Harold-Finchwxx/humanize-codex-qoder`。除非用户明确指定其他仓库，不得默认写入
+上游仓库；上游仓库可作为只读参考。该规则同步约束 Humanize、Codex 与 Qoder。
 
-此配置位于系统侧 `/root`，开发机重启或迁移前须保存镜像或备份；详细使用与覆盖优先级见 `codex_humanize_usage_zh.md`。
+自 2026-09-07 起，`/root/.config/humanize/config.json` 通过
+`qoder_default_model` / `qoder_default_effort` 为所有 qoderclicn 角色提供通用缺省值，
+当前为 `zhipu/cp/GLM-5.3-Flash:high`。不再使用模型锁；需要升级模型时通常只改这两个
+键，也可用 role-specific 配置、环境变量或命令行参数有意覆盖。
+
+解析顺序为命令行 > 环境变量 > role-specific 配置 > 通用缺省值 > 插件 fallback，
+避免旧角色配置压过新缺省值。此配置与运行文件位于系统侧 `/root`，开发机重启、
+迁移或插件重装前须保存镜像或备份；详细使用与覆盖优先级见
+`codex_humanize_usage_zh.md`。
 
 ---
 
@@ -192,3 +209,88 @@ tmux，并向 Codex 子进程注入项目根。它不修改 `/root` 配置、不
   延迟，但重启 replay 与 event ID 去重保持幂等。`PHASE_READY` progress 可为 0。
 - 报告发布会把已有目录收紧为 0700，适用于当前单用户个人根；未来多读取者须先
   重审权限。陌生日期目录文件保守保留，报告补生成不承担目录自愈。
+
+### 2026-10-08：原生 RLCR 中文长提示参数限制修复
+
+- RoboAtom 论文接手循环实现验收已通过并进入文稿审查，调用在启动前返回 126 / Argument list too long。失败 effective prompt 为 96,950 字符、171,596 字节；C.UTF-8 下旧 `${#QODER_DIRECT_PROMPT}` 按字符计数，漏过 102,400 阈值。
+- 已对当前直接安装运行时 `/root/.agents/skills/humanize/scripts/ask-qoder.sh` 做一行修复：保护条件改用 `wc -c < "$EFFECTIVE_PROMPT_FILE"`，沿用已有短指令读取完整提示文件的降级路径。未改循环状态、审查结果、模型或密钥；未写上游仓库。
+- 模拟 CLI 检查覆盖短提示、长 ASCII 和长中文；旧版本长中文复现 exec 126，新版本三类全部通过，原始 payload 保持一致；`bash -n` 通过。真实原生审查由 Stop hook 重试，不能把模拟回归当作模型审查已通过。
+- 可恢复补丁位于个人目录 `patches/humanize-ask-qoder-utf8-bytes-20261008.patch`；项目内记录位于 RoboAtom 论文项目 `.humanize/rlcr/2026-10-08_03-39-56/runtime-fixes/`。运行时重装/迁移后可用 `patch -p1 -d /root/.agents/skills/humanize < <补丁路径>` 恢复，先确认对应旧条件仍存在。正式源码 backport 默认目标为 `Harold-Finchwxx/humanize-codex-qoder`，本次仅修复本地执行阻塞，未提交或推送框架源码。
+- **待镜像保存/生产备份**：此次改动在 `/root`，开发机重启或技能重装可能丢失，须保存镜像或备份；个人 PVC 补丁已保留。
+
+
+### 2026-10-09：humanize24 已加载会话的命名权限漂移
+
+InternData-S1-multiview 原会话的 launcher 参数为 `danger-full-access`，但共享 app-server 中实际命名权限配置变成 `:workspace`（网络关闭、`.git` 只读）。外部真实 ClusterX 查询和 Git 临时写入通过，原会话内部失败。仅重启 TUI 或再次传 legacy sandbox 参数没有恢复；旧轮次在 TUI 退出后仍运行，legacy `sandboxPolicy` 更新也仍被命名配置覆盖。
+
+本机 daemon 0.162.0 的实际恢复方法：仅中断目标线程的旧受限轮次，通过 `thread/settings/update` 显式设置 `permissions=:danger-full-access` 与 `approvalPolicy=never`，读回 `activePermissionProfile` 与 `sandbox`，再用原 UUID 恢复并在会话内部实测 ClusterX / Git。没有重启 daemon、影响其他线程、改 DNS 或放宽真实文件权限；该做法仅用于已授权的原会话权限恢复，不代表可自行扩大其他任务权限。`--no-daemon` 本次因 workspace routing discovery 失败未采用。
+
+恢复证据与临时入口在项目 `.humanize/ops/20261009-permission-recovery/`。没有活动 RLCR 的已停止工作流不能用公开 `humanize24 resume`；本次临时入口调用既有监督器、沿用同一项目租约和原 UUID，不改循环 state。`WORKFLOW_STOPPED` 指历史 RLCR，不等于当前 child 死亡；没有活动 RLCR 时 child 退出不会自动重启。后续若其他客户端将该线程重新选择为受限配置，需重新检查，而不能把 launcher 参数当成有效权限。
+
+
+## 2026-10-14 Humanize本地代理参数保护
+实际发现qoder timeout/env进程参数携带代理认证，已将本地qoder-cli.sh代理传递改为父shell环境export，ask-qoder日志隐藏认证。模型与RLCR状态未改。bash语法与无真实凭据的dummy检查通过；私有patch保存在 /wangxuanxu/tricks-for-cluster/humanize-private-proxy-env-20261014/runtime.patch。尚未向外发布框架更改，默认贡献目标仍为Harold-Finchwxx/humanize-codex-qoder。系统盘安装需镜像保存；PVC补丁可供重建恢复。
+
+## 2026-10-21 RoboAtom 网站 Humanize 首次信任配置
+
+- 为新目录 `/wam-model/wangxuanxu/project/roboatom-project-page` 启动 `humanize24-cn` 时，经目录信任确认在 `/root/.codex/domestic.config.toml` 写入该项目的 `trust_level = "trusted"`。
+- 审阅已安装的 Humanize Stop hook 与 Ponytail SessionStart/UserPromptSubmit/SubagentStart hooks 后，Codex 更新了 `/root/.codex/config.toml` 和 `domestic.config.toml` 中对应的 `trusted_hash`；未修改 hook 脚本、模型、代理或框架默认配置。
+- **待镜像保存/生产备份**：上述信任配置位于系统侧 `/root/.codex`，开发机重启或迁移前须保存镜像或备份，避免重复信任确认或 hooks 不运行。
+
+## 2026-10-21 飞书 CLI 使用提醒
+
+- 已在 Codex `/root/.codex/AGENTS.md`、QoderCN `/root/.qoder-cn/AGENTS.md` 各新增 3 条飞书 CLI 提醒，并同步 `/wangxuanxu` 下对应持久副本、团队规则和环境入口；沿用现有授权，未改凭证。飞书链接优先用 `lark-cli`，先读对应 `lark-*` 技能，读取文档显式使用 `--as user`。
+- 当前会话已成功读取用户提供的 wiki 文档目录（`ok: true`、`identity: user`、revision 153）；未验证新会话自动采纳规则。系统侧指令文件变更需保存镜像或生产备份；PVC 副本已同步。
+
+
+## 2026-10-26：2-System-Harness 首次信任
+
+- 用户授权新建双系统 harness 并使用 humanize24。新项目位于工作区 project/2-System-Harness，启动 --plan plan.md --max 99 --detach，qoder 项目配置 full GLM-5.3 high。
+- 首次 Codex 启动确认项目目录信任，自动在 /root/.codex/config.toml 写入该项目 trusted 条目；未修改全局模型、代理、hooks 或集群配置。
+- 待镜像保存/生产备份：该系统侧信任记录应随镜像/配置保存；源码、计划与进度已在团队持久卷。
+
+
+## 2026-10-27：阿里云 4090 连接与 OSS 中转本地准备
+
+已按用户授权建立独立项目 `$WX_WORKSPACE_ROOT/aliyun4090-bridge/`，客户端与专用 SSH 密钥持久化到个人 PVC，详见 `aliyun4090_bridge_setup.md`。未修改系统盘、全局 SSH 或 ClusterX；无需新增镜像保存提醒。当前仅本地自检通过，云端 SSH/GPU、OSS 双向读写和双端挂载尚未执行；缺实例/Bucket/凭据路径，当前容器亦无 FUSE 设备及 CAP_SYS_ADMIN。不得将本地准备报告为已连接。
+
+
+## 2026-10-28：阿里云4090 Skill与PAI CLI
+
+用户授权将已验证DSW/OSS流程制成skill并检索命令行生命周期。已安装`aliyun4090`：PVC正文`/wangxuanxu/.codex/skills/aliyun4090/`，系统发现软链`/root/.codex/skills/aliyun4090`；项目源码在工作区aliyun4090-bridge/skills/。官方PAI CLI在个人PVC，pai-wx薄启动器复用既有个人凭据且不输出密钥，未改全局代理、系统Python、ClusterX或业务环境。
+
+已实测查询和网关普通命令，创建/挂载/DLC模板仅dry-run和只读预检；DLC预检incomplete，DSW内API CLI无凭据，网关exit7场景超时，严格退出码仍用SSH。详见个人aliyun4090_bridge_setup.md及项目docs/cli-lifecycle-research.md。**待镜像保存/生产备份**：此次系统侧skill发现软链；正文/工具/私有配置已在持久卷，可重建入口。
+
+
+## 2026-10-28：阿里云真实创建与提交任务全流程通过
+
+用户要求先完成真实闭环再固化skill。本轮真实创建1GPU DSW dsw-fko9xy347o3e6ss100、平台CPFS/OSS RW挂载、SSH及GPU计算、从DSW内提交1GPU DLC dlca5972jrdq8bys，1/1Pod Succeeded、退出码0及CPFS/OSS结果哈希验收全部通过。测试DSW已Stopped，原2卡实例未变。证据在项目outputs/e2e/20261028T090113Z-1e618f/acceptance.json。skill已在成功后修订并同步，4项测试通过；无新增系统配置，既有系统发现入口仍需按先前提醒备份。
+
+## 飞书 CLI 参考入口（2026-10-28）
+
+涉及飞书业务，先查 `/wangxuanxu/tricks-for-cluster/lark_cli_usage_zh.md`，再读对应技能与 reference。官方中文 README 原文快照、许可证及来源/哈希保存在同目录 `lark-cli-official/`；以本机 `--help` / `schema` 为参数依据。工作区和个人 PVC、系统侧 Codex AGENTS.md 已同步查阅要求，ENVIRONMENT.md 已加入口。仅保存必要访问摘要，不落盘群聊全文或凭据。
+
+本次修改 `/root/.codex/AGENTS.md`，需保存镜像/生产备份；持久规则副本在 `/wangxuanxu/.codex/AGENTS.md`。未更改登录授权或发送飞书消息。
+
+## 2026-11-09：Humanize 2.0.4备用更新验收（尚未全局激活）
+
+用户已确认更新。PR #57/#58已合并到Harold-Finchwxx/humanize-codex-qoder/main（f806f0a）。预检发现裸源码缺少本机既有代理认证argv/日志保护及长中文提示字节阈值修复，候选保留这两类本地差异；不可直接裸重装丢失保护。
+
+受管142文件已私有持久备份，备份不进Git/日志；候选完整隔离矩阵1793通过/0失败/0跳过，6个合成保护用例通过且3个裸源码负对照复现。官方备用安装8技能、131运行时文件、hook注册及入口检查通过。候选及证据位于工作区project/humanize-codex-qoder/outputs/issue-56/runtime-upgrade/，upgrade-summary.json为索引；敏感备份位置仅记本地preparation.json。
+
+另外两个项目实际运行Codex且有活动循环，未擅自停止或修改它们；现有142生产文件内容未改变。全局激活等待切换时机选择，不能把备用安装通过说成全局升级完成。激活前须刷新配置快照；系统侧实际更新后再执行镜像保存/生产备份提醒。模型、密钥和代理配置本轮未改。
+
+### 2026-11-09 更新预备补充：原子切换未通过
+备用版1793/0/0与安全修复验证保持通过，另已准备持久release。无暂停方案中，新临时目录的原子交换探针通过，但真实旧技能目录交换返回EXDEV；0个入口替换，142生产文件未变。不能据匹配device ID和临时目录探针就宣称现有目录可原子切换。未暂停其他项目或覆盖共享运行时，全局激活继续等待明确的暂停/恢复授权或空闲窗口。一个运行项目在humanize24注册，另一个未注册但有实际Codex进程，不应盲用resume保证恢复。
+
+## 2026-11-09：Humanize 2.0.4全局更新完成
+
+已按用户确认完成本机官方安装，来源Harold-Finchwxx/humanize-codex-qoder/main f806f0a，保留原本机代理认证argv/日志保护及长中文提示按字节计阈值两类修复，因此声明为2.0.4+本地保护，不冒称裸main。8个配套技能齐全，131个运行时文件与已验收候选一致；现有用户模型、代理及其他配置值与原三份配置文件字节完全保留。
+
+经用户明确同意，9个Codex及评审辅助工作进程临时冻结0.577秒并恢复原PID；监督器保持运行，没有结束会话、控制GPU作业或编辑循环state。首次真实目录原子交换EXDEV失败和监督器冻结前置检查失败都保留，未冒称通过。升级前后私有持久备份齐全（升级后143文件），备份与配置正文未进Git/日志。
+
+候选隔离完整矩阵1793通过/0失败/0跳过，6个合成保护用例通过；本机API的hooks/list确认Humanize Stop hook enabled/trusted且hash不变，runner帮助及隔离空项目hook通过。没有真实模型调用或新评测、新RLCR；不能据此宣称外部模型服务可用。
+
+交接证据位于工作区project/humanize-codex-qoder/outputs/issue-56/runtime-upgrade/upgrade-summary.json；敏感备份位置仅记同目录本地local-backup-index.json，不提交。后续重装须保留retained-protections.patch，不裸覆盖丢失既有保护。新技能在后续回合使用。
+
+**待镜像保存/正式生产备份**：系统侧/root/.agents/skills已更新，前后私有PVC备份完成；请保存开发机镜像或确认正式生产备份，以便重启/迁移后恢复。用户级模型及effort缺省值本次未改，以现有配置为准。

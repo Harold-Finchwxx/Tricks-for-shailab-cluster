@@ -237,3 +237,26 @@ bash ~/tricks-for-cluster/fix_humanize_codex_hooks.sh
 Claude 时代 Humanize 在退出前会要求 spawn **Opus** 做脱敏方法论分析。当前 **Codex + qoderclicn** 运行时通常无 Opus，会导致无意义的失败与回退。
 
 本机技能已改为：使用**当前会话可用的 Codex 模型**完成该阶段；计划测验 / 合规检查也不再硬编码 `opus`/`sonnet`。不需要该阶段时加 `--privacy`。细节见 [codex_humanize_kubebrain_incident_log_2026-08.md](codex_humanize_kubebrain_incident_log_2026-08.md)。
+
+## 2026-11-09：Humanize 2.0.4备用更新验收（尚未全局激活）
+
+用户已确认更新。PR #57/#58已合并到Harold-Finchwxx/humanize-codex-qoder/main（f806f0a）。预检发现裸源码缺少本机既有代理认证argv/日志保护及长中文提示字节阈值修复，候选保留这两类本地差异；不可直接裸重装丢失保护。
+
+受管142文件已私有持久备份，备份不进Git/日志；候选完整隔离矩阵1793通过/0失败/0跳过，6个合成保护用例通过且3个裸源码负对照复现。官方备用安装8技能、131运行时文件、hook注册及入口检查通过。候选及证据位于工作区project/humanize-codex-qoder/outputs/issue-56/runtime-upgrade/，upgrade-summary.json为索引；敏感备份位置仅记本地preparation.json。
+
+另外两个项目实际运行Codex且有活动循环，未擅自停止或修改它们；现有142生产文件内容未改变。全局激活等待切换时机选择，不能把备用安装通过说成全局升级完成。激活前须刷新配置快照；系统侧实际更新后再执行镜像保存/生产备份提醒。模型、密钥和代理配置本轮未改。
+
+### 2026-11-09 更新预备补充：原子切换未通过
+备用版1793/0/0与安全修复验证保持通过，另已准备持久release。无暂停方案中，新临时目录的原子交换探针通过，但真实旧技能目录交换返回EXDEV；0个入口替换，142生产文件未变。不能据匹配device ID和临时目录探针就宣称现有目录可原子切换。未暂停其他项目或覆盖共享运行时，全局激活继续等待明确的暂停/恢复授权或空闲窗口。一个运行项目在humanize24注册，另一个未注册但有实际Codex进程，不应盲用resume保证恢复。
+
+## 2026-11-09：Humanize 2.0.4全局更新完成
+
+已按用户确认完成本机官方安装，来源Harold-Finchwxx/humanize-codex-qoder/main f806f0a，保留原本机代理认证argv/日志保护及长中文提示按字节计阈值两类修复，因此声明为2.0.4+本地保护，不冒称裸main。8个配套技能齐全，131个运行时文件与已验收候选一致；现有用户模型、代理及其他配置值与原三份配置文件字节完全保留。
+
+经用户明确同意，9个Codex及评审辅助工作进程临时冻结0.577秒并恢复原PID；监督器保持运行，没有结束会话、控制GPU作业或编辑循环state。首次真实目录原子交换EXDEV失败和监督器冻结前置检查失败都保留，未冒称通过。升级前后私有持久备份齐全（升级后143文件），备份与配置正文未进Git/日志。
+
+候选隔离完整矩阵1793通过/0失败/0跳过，6个合成保护用例通过；本机API的hooks/list确认Humanize Stop hook enabled/trusted且hash不变，runner帮助及隔离空项目hook通过。没有真实模型调用或新评测、新RLCR；不能据此宣称外部模型服务可用。
+
+交接证据位于工作区project/humanize-codex-qoder/outputs/issue-56/runtime-upgrade/upgrade-summary.json；敏感备份位置仅记同目录本地local-backup-index.json，不提交。后续重装须保留retained-protections.patch，不裸覆盖丢失既有保护。新技能在后续回合使用。
+
+**待镜像保存/正式生产备份**：系统侧/root/.agents/skills已更新，前后私有PVC备份完成；请保存开发机镜像或确认正式生产备份，以便重启/迁移后恢复。用户级模型及effort缺省值本次未改，以现有配置为准。

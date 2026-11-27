@@ -1,0 +1,6 @@
+{
+  "name": "plan-usage",
+  "version": "0.1.0",
+  "description": "按模型查看 Codex、GLM、Kimi 订阅在 5 小时、每周和每月窗口里的用量。",
+  "skills": "./skills/"
+}

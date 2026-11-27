@@ -1,0 +1,20 @@
+{
+  "retrieved_at": "2026-10-28T09:31:49.267582+00:00",
+  "repository": "https://github.com/larksuite/cli",
+  "ref": "main",
+  "note": "官方 main 分支快照，不保证与本机 1.0.98 完全一致；具体参数以本机 --help 和配套技能为准。",
+  "files": [
+    {
+      "file": "README.zh.md",
+      "url": "https://raw.githubusercontent.com/larksuite/cli/main/README.zh.md",
+      "sha256": "b087dfcece4dd7e7defac04167bcdfef34582d7ceb2bc1990c54ae3b55c6049d",
+      "bytes": 17011
+    },
+    {
+      "file": "LICENSE",
+      "url": "https://raw.githubusercontent.com/larksuite/cli/main/LICENSE",
+      "sha256": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+      "bytes": 1084
+    }
+  ]
+}

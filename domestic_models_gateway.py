@@ -34,14 +34,18 @@ def load_providers() -> dict[str, dict[str, str]]:
     return providers
 
 
-def load_routes() -> dict[str, str]:
-    routes: dict[str, str] = {}
+def load_routes() -> dict[str, dict[str, str]]:
+    """slug -> {provider, upstream}. Optional 3rd column rewrites the model id sent upstream."""
+    routes: dict[str, dict[str, str]] = {}
     for line in ROUTES_CONF.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        model, provider = line.split("|", 1)
-        routes[model.strip()] = provider.strip()
+        parts = [p.strip() for p in line.split("|")]
+        model = parts[0]
+        provider = parts[1]
+        upstream = parts[2] if len(parts) > 2 and parts[2] else model
+        routes[model] = {"provider": provider, "upstream": upstream}
     return routes
 
 
@@ -53,7 +57,7 @@ def load_models_list() -> list[dict[str, str]]:
 
 
 class GatewayHandler(BaseHTTPRequestHandler):
-    server_version = "domestic-models-gateway/0.1"
+    server_version = "domestic-models-gateway/0.2"
 
     def do_GET(self) -> None:
         if self.path in {"/health", "/v1/health"}:
@@ -82,14 +86,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json({"error": {"message": "missing model"}}, HTTPStatus.BAD_REQUEST)
             return
 
-        provider_id = self.server.routes.get(model)  # type: ignore[attr-defined]
-        if not provider_id:
+        route = self.server.routes.get(model)  # type: ignore[attr-defined]
+        if not route:
             self._send_json(
                 {"error": {"message": f"unknown model for gateway: {model}"}},
                 HTTPStatus.BAD_REQUEST,
             )
             return
 
+        provider_id = route["provider"]
+        upstream_model = route["upstream"]
         provider = self.server.providers.get(provider_id)  # type: ignore[attr-defined]
         if not provider:
             self._send_json(
@@ -97,6 +103,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 HTTPStatus.INTERNAL_SERVER_ERROR,
             )
             return
+
+        if upstream_model != model:
+            payload["model"] = upstream_model
+            body = json.dumps(payload).encode("utf-8")
 
         backend_url = f"http://{GATEWAY_BIND}:{provider['port']}/v1/responses"
         headers = {

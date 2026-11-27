@@ -1,162 +1,133 @@
 # Codex CLI 接入 DeepSeek 官方 API
 
-## 背景
+官方文档（会更新）：<https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/codex/>  
+英文：<https://api-docs.deepseek.com/quick_start/agent_integrations/codex/>
 
-当前 **Codex CLI（v0.142+）** 的自定义 provider 只支持 **OpenAI Responses API**（`wire_api = "responses"`）。
+## 现在怎么接（2026-09 起）
 
-DeepSeek 官方 API 提供的是 **OpenAI Chat Completions** 接口（`https://api.deepseek.com/chat/completions`），**不能**在 `~/.codex/config.toml` 里直接把 `base_url` 指到 `https://api.deepseek.com` 就指望能用——通常会 **404** 或协议解析失败。
-
-正确链路：
+DeepSeek **已经原生支持 Codex 用的 Responses API**。`base_url` 直接指向
+`https://api.deepseek.com/`，`wire_api = "responses"` 即可。
 
 ```text
-Codex CLI  --Responses API-->  本地桥接代理 (127.0.0.1:8787)
-                                      |
-                                      v
-                              DeepSeek 官方 API (Chat Completions)
+Codex CLI  --Responses API-->  https://api.deepseek.com
+                                 Authorization: Bearer $DEEPSEEK_API_KEY
 ```
 
-桥接工具：[deepseek-responses-proxy](https://github.com/holo-q/deepseek-responses-proxy)（将 Responses 请求翻译成 Chat Completions）。
+**不要**在本机再对 `deepseek-flash` / `deepseek-v4-flash` 走 8787 Chat Completions 桥，
+除非原生 Responses 对该模型返回 400。官方当前默认模型 ID 是 `deepseek-flash`（V4.1-Flash）。
+`deepseek-v4-flash` 仍是别名；`deepseek-v4-pro` 已停更，请求按 V4.1-Flash 承接。
+
+官方一键脚本会改写默认的 `~/.codex/config.toml`，把 GPT 订阅入口盖掉。
+本集群 **不要跑** `bash <(curl .../codex-deepseek-setup-en.sh)`。
+等价配置已经拆到 profile 文件里，默认 `codex` 仍走 GPT / CloseAI。
+
+官方 catalog 已写入 `~/.codex/models.json`（含 flash / pro）。
+`supports_search_tool` 在本机改为 `false`，避免 Codex 把 MCP 工具藏起来。
 
 ---
 
-## 集群出站网络（Authentik 代理）
+## 集群出站
 
-集群登录/计算节点通常**无法直连** `api.deepseek.com`。DeepSeek 桥接进程启动时会自动加载 `~/.bashrc` 中的 **`PROXY_URL`（与 `proxy_on` 相同）**，作为访问 DeepSeek 官方 API 的出站代理：
-
-```bash
-# 与 proxy_on 等价，已在 start_deepseek_proxy.sh 内自动设置
-export http_proxy="$PROXY_URL"
-export https_proxy="$PROXY_URL"
-export no_proxy="$NO_PROXY_LIST"
-```
-
-运行 `codex-cn`（或 `codex --profile domestic`）时也会自动启用上述代理并启动全部桥接与统一网关。
-
-验证出站是否通（应返回 401，说明网络可达、仅缺 API Key）：
+计算节点通常不能直连 `api.deepseek.com`。`codex --profile deepseek*` 的 shell
+包装会 `domestic_proxy_on`（Authentik / `PROXY_URL`），**不要**再开 CloseAI。
 
 ```bash
+# 网络通、仅缺 Key 时一般为 401
 proxy_on
 python3 -c "import urllib.request; print(urllib.request.urlopen('https://api.deepseek.com/', timeout=30).status)"
 ```
 
 ---
 
-## 一、安装桥接代理
-
-### 1. 克隆并安装（集群需开 `proxy_on` 访问 GitHub）
+## 一、API Key
 
 ```bash
-proxy_on
-git clone --depth 1 https://github.com/holo-q/deepseek-responses-proxy.git /tmp/deepseek-responses-proxy
-pip3 install --user --ignore-requires-python /tmp/deepseek-responses-proxy
+# 推荐（仅 DeepSeek）
+cp ~/.deepseek_env.example ~/.deepseek_env   # 若还没有
+# 编辑：export DEEPSEEK_API_KEY="sk-..."
+
+# 或多模型统一文件
+cp ~/.domestic_models_env.example ~/.domestic_models_env
 ```
 
-安装后二进制在 `~/.local/bin/deepseek-responses-proxy`。
-
-> 官方要求 Python ≥3.11；集群默认 base 为 3.9 时可用 `--ignore-requires-python` 安装，实测可运行。若异常，可在 conda 环境中用 3.11+ 安装。
-
-### 2. 配置 DeepSeek API Key
-
-```bash
-cp ~/.deepseek_env.example ~/.deepseek_env
-# 编辑 ~/.deepseek_env，填入 DeepSeek 平台 API Key：
-# export DEEPSEEK_API_KEY="sk-..."
-```
-
-`~/.bashrc` / `~/.zshrc` 会自动 `source ~/.deepseek_env`。
+`~/.bashrc` 会自动 source 这两个文件。Key **不要**写进 `config.toml`
+（官方示例用 `experimental_bearer_token`；本机用 `env_key = "DEEPSEEK_API_KEY"`）。
 
 ---
 
-## 二、Codex 配置（已写入本机）
+## 二、本机已落地的 Codex 配置
 
-### 用户级 `~/.codex/config.toml`
-
-保留默认 OpenAI（`gpt-5.5`），并注册 DeepSeek provider：
+### 共享 provider（`~/.codex/config.toml`）
 
 ```toml
-model_catalog_json = "/mnt/petrelfs/wangxuanxu/.codex/deepseek-model-catalog.json"
-
 [model_providers.deepseek]
 name = "DeepSeek"
-base_url = "http://127.0.0.1:8787/v1"
-experimental_bearer_token = "codex-deepseek-local"
+base_url = "https://api.deepseek.com/"
+env_key = "DEEPSEEK_API_KEY"
 wire_api = "responses"
 ```
 
-### Profile 文件（Codex 0.134+ 推荐方式）
+**不要**把 `model_catalog_json = "~/.codex/models.json"` 写进默认 `config.toml`，
+否则 `/model` 里 GPT 订阅模型会被藏掉。catalog 只放在 DeepSeek profile 里。
 
-| 文件 | 模型 |
-|------|------|
-| `~/.codex/deepseek-v4-flash.config.toml` | `deepseek-v4-flash`（快、便宜） |
-| `~/.codex/deepseek-v4-pro.config.toml` | `deepseek-v4-pro`（更强） |
+### Profile（Codex 会叠加 `$CODEX_HOME/<name>.config.toml`）
 
-**不要**只用 `codex -m deepseek-v4-flash`——那样仍走 OpenAI 默认 provider。必须用 **`--profile`**。
+| 命令 | 文件 | 说明 |
+|------|------|------|
+| `codex --profile deepseek` | `deepseek.config.toml` | 官方默认：`deepseek-flash`（V4.1） |
+| `codex --profile deepseek-flash` | `deepseek-flash.config.toml` | V4.1 Flash |
+| `codex --profile deepseek-v4-flash` | `deepseek-v4-flash.config.toml` | 旧 slug，现为 V4.1 别名 |
+| `codex --profile deepseek-v4-pro` | `deepseek-v4-pro.config.toml` | pro，现已走原生 Responses |
+| `codex --profile deepseek_bridge` | `deepseek_bridge.config.toml` | 仅回退：本地 8787 翻译器 |
+
+`codex-cn`（`--profile domestic`）是多模型网关（8786），DeepSeek 在那里仍可能
+经 8787 桥。要官方原生链路，用上表 DeepSeek profile，不要用 `codex-cn`。
 
 ---
 
 ## 三、日常使用
 
-### 1. 启动本地桥接（或交给 shell 包装自动启动）
-
 ```bash
-bash ~/tricks-for-cluster/start_deepseek_proxy.sh
+codex --profile deepseek              # = deepseek-flash（V4.1）
+codex --profile deepseek-flash
+codex --profile deepseek-v4-flash     # 旧 slug
+
+# 非交互
+codex --profile deepseek exec "用一句话介绍你自己"
 ```
 
-### 2. 启动 Codex（DeepSeek）
+启动横幅应类似 `model: deepseek-flash`。换 profile 后 **新开会话**。
 
-```bash
-# 快捷别名（已在 ~/.bashrc 配置）
-codex-cn          # 统一入口，TUI 内 /model 切换 deepseek-v4-flash / deepseek-v4-pro / ...
-
-# 或显式指定 profile
-codex --profile deepseek-v4-flash
-codex --profile deepseek-v4-pro
-```
-
-运行 DeepSeek profile 时会 **关闭 CloseAI 代理**（DeepSeek 是国内 API，无需走 CloseAI）；默认 `codex`（GPT）仍会 **自动 `openai_on`**。
-
-### 3. 默认 OpenAI Codex（不变）
-
-```bash
-codex    # 仍使用 gpt-5.5 + CloseAI 代理
-```
+TUI 里 `/model` 可在 catalog 的 `deepseek-flash` / `deepseek-v4-flash` / `deepseek-v4-pro` 之间切换。
 
 ---
 
 ## 四、验证
 
 ```bash
-# 1. 代理 health
-curl http://127.0.0.1:8787/health
+# Key 已加载
+python3 -c 'import os; k=os.environ.get("DEEPSEEK_API_KEY",""); print("set" if k.startswith("sk-") else "missing")'
 
-# 2. 非交互测试（需已配置 DEEPSEEK_API_KEY）
-codex --profile deepseek-v4-flash exec "用一句话介绍你自己"
+codex --profile deepseek exec "只回复：pong"
 ```
-
-日志：`~/.codex/deepseek-proxy.log`
 
 ---
 
 ## 五、常见问题
 
-| 现象 | 原因 / 处理 |
-|------|-------------|
-| `404` 连 DeepSeek | 未走本地代理，或 `base_url` 直接指到了 `api.deepseek.com` |
-| `ETIMEDOUT` / 长时间 Working | 桥接未带出站代理；执行 `bash ~/tricks-for-cluster/start_deepseek_proxy.sh` 重启（已自动使用 `PROXY_URL`） |
-| `未设置 DEEPSEEK_API_KEY` | 创建并填写 `~/.deepseek_env` |
-| Model metadata not found 警告 | 已通过 `deepseek-model-catalog.json` 缓解；可忽略轻微性能提示 |
-| DeepSeek 与 CloseAI 混用 | DeepSeek 用 `codex-cn`；OpenAI 用 `codex`；二者代理策略已在 shell 包装中区分 |
-
----
-
-## 六、扩展其他国产模型
-
-已统一集成，见 **[codex_domestic_models_setup.md](codex_domestic_models_setup.md)**。
+| 现象 | 处理 |
+|------|------|
+| 官方一键脚本改坏了 GPT `codex` | 从 `~/.codex/backup-deepseek/` 恢复，或把 `model` / `model_provider` / `model_catalog_json` 从默认 config 挪回 DeepSeek profile |
+| `ETIMEDOUT` | Authentik 未开；用 `codex --profile deepseek`（包装会 `proxy_on`） |
+| `401` | Key 错误或未 source；检查 `~/.deepseek_env` |
+| MCP 工具消失 | catalog 里该模型 `supports_search_tool` 必须为 `false` |
+| 会话列表空了 | Codex 按登录方式分组；GPT 订阅会话和 API Key 会话是两套，换回 GPT 配置会再看到旧会话 |
+| pro 返回 400 / 不支持 Responses | `codex --profile deepseek_bridge`（会拉 8787） |
 
 ---
 
 ## 相关文档
 
-- [openai_claude_proxy_notes.md](openai_claude_proxy_notes.md) — CloseAI 代理（OpenAI / Claude API）
-- [DeepSeek 官方 API 文档](https://api-docs.deepseek.com/)
-- [Codex 高级配置（Custom model providers）](https://developers.openai.com/codex/config-advanced)
+- [codex_domestic_models_setup.md](codex_domestic_models_setup.md) — `codex-cn` 多模型（Qwen / GLM / Kimi + 网关）
+- [openai_claude_proxy_notes.md](openai_claude_proxy_notes.md) — CloseAI、中文输入
+- 官方：[Integrate with Codex](https://api-docs.deepseek.com/quick_start/agent_integrations/codex/)

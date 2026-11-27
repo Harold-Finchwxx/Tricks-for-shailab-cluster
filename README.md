@@ -35,7 +35,7 @@
 | 编辑器 | [`cursor_install.sh`](cursor_install.sh) | 在集群侧安装 Cursor Server（远程开发） |
 | 文档 | [`nccl_ib_p2p_multi_gpu_training.md`](nccl_ib_p2p_multi_gpu_training.md) | NCCL `IB_DISABLE` / `P2P_DISABLE` 说明 |
 | 文档 | [`wandb_install_notes.md`](wandb_install_notes.md) | 集群上安装与登录 wandb 的注意事项 |
-| 文档 | [`openai_claude_proxy_notes.md`](openai_claude_proxy_notes.md) | T 集群 CloseAI 代理与 Codex / Claude CLI 配置 |
+| 文档 | [`openai_claude_proxy_notes.md`](openai_claude_proxy_notes.md) | 统一代理 `proxy.pjlab.org.cn:23128`（含 Codex / Claude；按目标站分流国内与海外） |
 | 文档 | [`codex_deepseek_setup.md`](codex_deepseek_setup.md) | Codex CLI 接入 DeepSeek（见下方统一文档） |
 | 文档 | [`codex_domestic_models_setup.md`](codex_domestic_models_setup.md) | Codex 接入国产模型（DeepSeek / Qwen / GLM / Kimi） |
 | 脚本 | [`start_domestic_proxies.sh`](start_domestic_proxies.sh) | 启动全部或指定国产模型 Responses 桥接 |
@@ -252,13 +252,13 @@ bash -l -c 'RECURSIVE=0 mysrun -g 0 -c 4 -j prune-ckpt -a bash /mnt/petrelfs/wan
 
 ### `openai_claude_proxy_notes.md`
 
-- **内容**：T 集群 **CloseAI 专用代理**；**`codex` / `claude` 包装**；Node.js 与 CLI 安装；**Codex 默认简体中文回复**（`AGENTS.md`）；**SSH/Cursor 终端 IME 无法输入中文**（**Windows 用微软拼音不用搜狗**、原因、自测、`codex-cn-ask`、粘贴）及常见问题。
+- **内容**：通用出口与 OpenAI / Anthropic 都走统一代理 `http://proxy.pjlab.org.cn:23128`（自动分流国内、香港、欧美）；**`codex` / `claude` 包装**；Node.js 与 CLI 安装；**Codex 默认简体中文回复**（`AGENTS.md`）；**SSH/Cursor 终端 IME 无法输入中文**（**Windows 用微软拼音不用搜狗**、原因、自测、`codex-cn-ask`、粘贴）及常见问题。
 - **适用**：在集群上使用 Codex CLI、Claude Code 访问 OpenAI / Anthropic API。
 
 ### `codex_domestic_models_setup.md`
 
 - **内容**：Codex CLI 统一接入 **DeepSeek / Qwen / GLM / Kimi**；`domestic_models.conf`、多端口 Responses 桥接 + **8786 统一网关**、`~/.domestic_models_env`、快捷命令 **`codex-cn`**（TUI 内 `/model` 切换）；Coding Plan vs API 说明。
-- **humanize24 出站**：监督器直启 Codex 时使用 `HUMANIZE24_CODEX_PROXY` 固定到 CloseAI，避免继承通用 Authentik 后被 ChatGPT Cloudflare 403；详见 `openai_claude_proxy_notes.md` 与 `codex_humanize_usage_zh.md`。
+- **humanize24 出站**：监督器直启 Codex 时 `HUMANIZE24_CODEX_PROXY` 与 `PROXY_URL` 都是统一代理 `proxy.pjlab.org.cn:23128`。详见 `openai_claude_proxy_notes.md` 与 `codex_humanize_usage_zh.md`。
 - **适用**：在集群 Codex 中使用多家国产 coding API。
 
 ### `codex_deepseek_setup.md`

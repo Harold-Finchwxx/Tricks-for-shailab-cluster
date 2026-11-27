@@ -1,15 +1,19 @@
-# T 集群 OpenAI / Claude API 代理说明
+# T 集群网络代理说明
 
 ## 背景
 
-T 集群访问 GPT 相关资源时，**只开放常用的 Claude、GPT API 接口**，其他外网地址不开放。集群提供 **CloseAI 专用代理**，供 Codex CLI、Claude Code 等工具调用 OpenAI / Anthropic API。
+S/P/T/D 集群的通用外网出口已切换到实验室统一代理。认证仍是 AD 用户名加 Authentik 应用密码，登录地址是 <https://authentik.pjlab.org.cn/>。官方说明：<https://sensetime.feishu.cn/docx/N1eedLwvyorni2xZqcPcvJZ3nNd>。
 
-这与日常浏览外网用的 **Authentik 通用代理**（`proxy_on` / `PROXY_URL`）是两套机制，用途不同，不要混用。
+L1 办公楼旧出口（`10.1.8.5`、`10.1.20.50`、`10.1.20.51`、`10.1.20.57`、`10.1.20.58`、`10.1.21.1`，以及仍解析到 `10.1.20.57` 的 `closeai-proxy.pjlab.org.cn`）将于 **2026-11-30 10:00** 下线。本机配置已不再使用这些地址。
 
-| 代理 | 地址（示例） | 用途 |
-|------|----------------|------|
-| **CloseAI（API 专用）** | `http://closeai-proxy.pjlab.org.cn:23128` | OpenAI / Claude API（`codex`、`claude`） |
-| **Authentik（通用）** | `http://<user>:<token>@10.1.20.50:23128/` | 一般外网访问、`npm install`、HuggingFace 等 |
+统一代理会按目标网站自动选择国内、香港或欧美出口。2026-11-27 中午复测，`api.openai.com`、`api.anthropic.com`、`chatgpt.com`、`huggingface.co`、Google 均连通，Cloudflare 节点为洛杉矶；`ipinfo.io` 看到的出口是 Los Angeles / Cogent。稍早一次探测出现过 CONNECT 超时和 squid 503，复测连续成功，属于出口短暂不可达，不是客户端少配了分流参数。PyPI、npm、ModelScope、百度也可通过同一条代理访问。
+
+| 用途 | 地址 |
+|------|------|
+| `proxy_on`、`openai_on`、`PROXY_URL`、`HUMANIZE24_CODEX_PROXY`、wget、Cursor 上游 | `http://<AD用户名>:<Authentik应用密码>@proxy.pjlab.org.cn:23128/` |
+
+白天限速 2MB/s，21:00–9:00 限速 20MB/s。Cursor 本机入口仍是 `127.0.0.1:13128`，上游即这条统一代理。`CLOSEAI_PROXY_ADDR` 只保留变量名，值等于 `PROXY_URL`。Hugging Face 大文件仍建议走 `hf-mirror.com`（`hfd_on`）。
+
 
 ---
 
@@ -20,18 +24,22 @@ T 集群访问 GPT 相关资源时，**只开放常用的 Claude、GPT API 接�
 ### 1. 代理地址
 
 ```bash
-CLOSEAI_PROXY_ADDR="http://closeai-proxy.pjlab.org.cn:23128"
+# 与 PROXY_URL 相同，不再指向 closeai-proxy.pjlab.org.cn
+CLOSEAI_PROXY_ADDR="$PROXY_URL"
+export HUMANIZE24_CODEX_PROXY="$PROXY_URL"
 ```
 
 ### 2. 开关函数（与集群文档一致）
 
 ```bash
 openai_on() {
-    export http_proxy="$CLOSEAI_PROXY_ADDR"
-    export https_proxy="$CLOSEAI_PROXY_ADDR"
-    export HTTP_PROXY="$CLOSEAI_PROXY_ADDR"
-    export HTTPS_PROXY="$CLOSEAI_PROXY_ADDR"
-    export PROXY_STATUS="OpenAI Proxy on"
+    export http_proxy="$PROXY_URL"
+    export https_proxy="$PROXY_URL"
+    export HTTP_PROXY="$PROXY_URL"
+    export HTTPS_PROXY="$PROXY_URL"
+    export no_proxy="$NO_PROXY_LIST"
+    export NO_PROXY="$NO_PROXY_LIST"
+    export PROXY_STATUS="Unified proxy on"
     echo "$PROXY_STATUS"
 }
 
@@ -68,18 +76,17 @@ command codex
 command claude
 ```
 
-### 4. humanize24 专用代理
+### 4. humanize24 的 Codex 出站
 
 `humanize24` 的监督器通过 Python 直接启动 Codex，不会经过上述 `codex()` shell
 函数。因此必须单独导出：
 
 ```bash
-export HUMANIZE24_CODEX_PROXY="$CLOSEAI_PROXY_ADDR"
+export HUMANIZE24_CODEX_PROXY="$PROXY_URL"
 ```
 
 启动器会仅在 Codex 子进程中用该值覆盖大小写 `HTTP(S)_PROXY` 和 `ALL_PROXY`；
-不会把代理 URL 写入 launcher state。Humanize 的 qoderclicn Stop hook 仍按其独立
-配置使用 Authentik 通用出口。
+不会把代理 URL 写入 launcher state。qoderclicn 也使用同一个 `PROXY_URL`。
 
 ---
 
@@ -110,46 +117,26 @@ openai_off
 mysrun -c 4 bash -lc 'source ~/.bashrc && openai_on && codex --help'
 ```
 
-**注意**：`npm install` 等下载依赖通常应使用 **`proxy_on`（Authentik）**，而不是 CloseAI 代理；CloseAI 仅面向 GPT / Claude API。
+`proxy_on` 与 `openai_on` 现在设置同一条统一代理。`openai_on` 会同时写上 `no_proxy`，避免私网被送进代理。
 
 ---
 
 ## 验证代理是否生效
 
-启用 `openai_on` 后执行：
-
 ```bash
-curl ipinfo.io
+curl -sS -o /dev/null -w "%{http_code}\n" https://api.openai.com/v1/models
+curl -sS -o /dev/null -w "%{http_code}\n" https://pypi.org/
 ```
 
-成功时应看到类似下面的 **美国** 出口信息（IP 可能变化，地区一般为 Los Angeles / California）：
+OpenAI 在没有 API Key 时返回 **401**（正文含 `Missing bearer authentication`），表示隧道已经到达 API。PyPI 返回 **200**。`http_proxy` 的主机名应为 `proxy.pjlab.org.cn:23128`。
 
-```json
-{
-  "ip": "98.158.103.139",
-  "city": "Los Angeles",
-  "region": "California",
-  "country": "US",
-  "loc": "34.0522,-118.2437",
-  "org": "AS41095 IPTP LTD",
-  "postal": "90075",
-  "timezone": "America/Los_Angeles",
-  "readme": "https://ipinfo.io/missingauth"
-}
-```
-
-也可检查环境变量：
-
-```bash
-echo $http_proxy
-# 应输出: http://closeai-proxy.pjlab.org.cn:23128
-```
+出口国家会随目标站变化：访问 `ipinfo.io` 可能看到洛杉矶，访问国内站点则走国内出口。不要再用固定的美国 IP 判断代理是否生效。
 
 ---
 
 ## 前置依赖：Node.js 与 CLI 安装
 
-CloseAI 代理只解决 **API 访问**；还需在本机 home 目录安装 Node.js 与全局 CLI。
+代理只解决网络出口；还需在本机 home 目录安装 Node.js 与全局 CLI。
 
 ### Node.js（用户目录）
 
@@ -406,4 +393,4 @@ codex-ask -f ~/prompt.txt
 ## 参考
 
 - 集群文档：T 集群 OpenAI / Claude 代理（CloseAI）
-- 本机配置：`~/.bashrc`、`~/.zshrc` 中「T集群 OpenAI / Claude API 专用代理」段落
+- 本机配置：`~/.bashrc`、`~/.zshrc` 中的 `PROXY_URL` 与 `HUMANIZE24_CODEX_PROXY`

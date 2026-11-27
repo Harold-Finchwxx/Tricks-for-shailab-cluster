@@ -12,7 +12,7 @@
 |----|-----------|
 | 工具与认证（镜像侧） | `/root`：`/root/.qoder-cn`、`/root/.local/bin/qoderclicn`、`/root/.agents/skills/humanize` |
 | 个人数据 PVC | `/wangxuanxu`（可含旧 `.qoder-cn` 作备份） |
-| 出站代理 | `PROXY_URL` → Authentik（如 `http://10.1.20.50:23128`） |
+| 出站代理 | `PROXY_URL` → 统一代理 `http://proxy.pjlab.org.cn:23128`（Authentik 应用密码；2026-11-27 起替换 `10.1.20.50:23128`） |
 | Smoke 仓库 | `/wangxuanxu/humanize-smoke-test`（**必须是独立 git repo**） |
 
 ---

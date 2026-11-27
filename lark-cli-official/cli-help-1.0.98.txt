@@ -1,0 +1,70 @@
+lark-cli — Lark/Feishu CLI tool.
+
+AGENT QUICKSTART (driving this as an agent? start here):
+    Browse commands:  lark-cli <domain> --help            # +shortcuts (preferred) and raw API resources
+    Inspect a call:   lark-cli schema <service>.<resource>.<method>   # params, types, scopes, examples
+    Prefer a +shortcut over the raw API resource when one matches the task.
+    Risk: each command's --help shows read | write | high-risk-write;
+          high-risk-write needs --yes, only after the user confirms.
+    On any API call: --jq <expr> filters JSON output, --dry-run previews the request (runs nothing).
+
+EXAMPLES (one per command style, in order of preference):
+    lark-cli calendar +agenda                                       # +shortcut — a high-level task, prefer these
+    lark-cli mail user_mailbox.messages list --user-mailbox-id me   # typed command for one API method
+    lark-cli schema mail.user_mailbox.messages.list                 # inspect a method's params before calling
+    lark-cli api GET /open-apis/calendar/v4/calendars               # raw escape hatch — any endpoint by HTTP path
+
+Usage:
+  lark-cli <command> [subcommand] [method] [flags]
+  lark-cli api <method> <path> [--params <json>] [--data <json>]
+  lark-cli schema <service.resource.method>
+
+Lark domains:
+  application Open Platform app self-management: slash commands for the currently bound app
+  approval    Approval instance, and task management
+  apps        Develop, deploy HTML, web pages and applications
+  attendance  Attendance check-in result query
+  base        Table, field, record, view, dashboard, workflow, form, role & permission management
+  calendar    Calendar, event, and attendee management
+  contact     Contacts operations
+  docs        Document and content operations
+  drive       File, comment, permission, and upload management
+  event       Consume and manage real-time events
+  im          Message and group chat management
+  mail        Email, draft, folder, and contacts management
+  markdown    Drive-native Markdown file create, fetch, and overwrite
+  mindnotes   Mindnote node listing, creation, and update
+  minutes     Minutes content and metadata retrieval
+  note        Meeting note detail and unified transcript retrieval
+  okr         Lark OKR objectives, key results, alignments, indicators, progresses
+  sheets      Spreadsheet operations
+  slides      Create and manage presentations, read content, and add or remove slides
+  task        Task, task list, and subtask management
+  vc          Video conference and meeting note management
+  whiteboard  Create and edit boards
+  wiki        Wiki space and node management
+
+Agent tooling:
+  api         Raw HTTP escape hatch — call any endpoint by path (fallback when no typed command exists)
+  schema      View API method parameters, types, and scopes
+  skills      Read embedded skill content (list / read)
+
+CLI management:
+  auth        OAuth credentials and authorization management
+  config      Global CLI configuration management
+  doctor      CLI health check: config, auth, and connectivity
+  profile     Manage configuration profiles
+  update      Update lark-cli and its managed Skills
+
+Additional Commands:
+  help        Help about any command
+  whoami      Show the current effective identity, app, profile, and token status (JSON)
+
+Flags:
+  -h, --help             help for lark-cli
+      --profile string   use a specific profile
+  -v, --version          version for lark-cli
+
+Use "lark-cli [command] --help" for more information about a command.
+
+Skills setup (one-time, humans): npx skills add larksuite/cli -g -y — https://github.com/larksuite/cli#agent-skills

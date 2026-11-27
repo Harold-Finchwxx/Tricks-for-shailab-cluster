@@ -28,7 +28,7 @@
 |----|------|
 | 实现端 | Codex CLI（如 `gpt-5.6-sol`） |
 | 审查端 | `qoderclicn`（默认曾为 `Qwen3.7-Max`；可 BYOK DeepSeek 等） |
-| 出站 | Authentik `PROXY_URL`（如 `10.1.20.50:23128`） |
+| 出站 | 记录当时的 Authentik `PROXY_URL`（`10.1.20.50:23128`）。2026-11-27 起通用出口改为 `proxy.pjlab.org.cn:23128`；旧地址 2026-11-30 10:00 下线 |
 | 双树 | 工具/认证宜在 `/root`；PVC `/wangxuanxu` 作数据与 auth mirror |
 | Smoke | `/wangxuanxu/humanize-smoke-test`（**独立 git repo**） |
 
