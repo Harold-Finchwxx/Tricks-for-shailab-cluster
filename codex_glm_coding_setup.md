@@ -20,6 +20,7 @@ Codex CLI  --Responses API-->  https://open.bigmodel.cn/api/v1
 
 | slug | 说明 | 上下文 |
 |------|------|--------|
+| `glm-5.4` | 最新旗舰（多模态），Max & Pro & Lite 全量可用 | 1M（官方建议客户端窗口 512K） |
 | `glm-5.3` | 旗舰 | 1M |
 | `glm-5.3-flash` | 多模态快模型，额度约为 5.3 的 3 倍 | 1M |
 
@@ -83,7 +84,7 @@ wire_api = "responses"
 | `codex --profile glm-5.3-flash` | `glm-5.3-flash.config.toml` | Flash |
 | `codex --profile glm-flash` | `glm-flash.config.toml` | 旧名字，现指向 Flash |
 
-`codex-cn`（`--profile domestic`）的 `/model` 里也能选 `glm-5.3` / `glm-5.3-flash`，
+`codex-cn`（`--profile domestic`）的 `/model` 里也能选 `glm-5.4` / `glm-5.3` / `glm-5.3-flash`，
 那条路径走 8786 → 8791 Chat Completions 桥。要官方原生链路，用上表 profile。
 
 shell 包装会 `domestic_proxy_on`（Authentik），**不要**再开 CloseAI。

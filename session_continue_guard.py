@@ -29,7 +29,7 @@ TAIL_BYTES = 8_000_000
 QUIET_SECONDS = 20
 MAX_FAST_NUDGES = 30
 GUARD_SESSION = "session-continue-guard"
-SKIP_SESSIONS = {GUARD_SESSION, "h24-quota-guard", "h24cn-quota-guard"}
+SKIP_SESSIONS = {GUARD_SESSION, "h24-quota-guard", "h24cn-quota-guard", "h24-cn-quota-guard", "day-panel"}
 AGENT_TOKENS = ("codex", "qodercn", "qoderclicn", "humanize24")
 
 TRANSIENT = (

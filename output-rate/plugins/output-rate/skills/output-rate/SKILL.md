@@ -19,4 +19,4 @@ python3 "${HOME}/tricks-for-cluster/output_rate.py"
 python3 /wangxuanxu/tricks-for-cluster/output_rate.py
 ```
 
-分别显示 Codex、Codex-cn、qodercn，以及 Codex 通过 ask-qoder/ask-codex 调用 qodercn 的最近一次速率。生成 token 除以该段耗时，含首 token 等待，不含两次请求之间的空闲。Codex / Codex-cn 把推理 token 算进生成；qodercn 用回复里的 output_tokens。若 qodercn 未返回 token，Codex→qodercn 会按最终回复篇幅估算并注明。它不是解码器的瞬时 token/s。
+分别显示 Codex、Codex-cn、qodercn，以及 Codex 通过 ask-qoder/ask-codex 调用 qodercn 的最近一次速率。 若 `~/.codex/sessions` 被清空，仍会尝试从仍在跑的 Codex/humanize24 进程打开的 rollout（含已删除文件）读取。生成 token 除以该段耗时，含首 token 等待，不含两次请求之间的空闲。Codex / Codex-cn 把推理 token 算进生成；qodercn 用回复里的 output_tokens。若 qodercn 日志未带 usage（新版常见），会按回复正文估算 token 并标注「约」。Codex→qodercn 同样在缺 usage 时估算。它不是解码器的瞬时 token/s。

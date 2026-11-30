@@ -23,7 +23,7 @@ codex-cn  →  127.0.0.1:8786 (统一网关)  →  按 model 路由  →  127.0.
 | DeepSeek | 8787 | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` | `deepseek-flash`（V4.1；`deepseek-v4-flash` 仍是别名） |
 | Qwen | 8788 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | `qwen3-coder-plus`, `qwen3-coder-next`, `qwen3-coder-flash` |
 | GLM BigModel | 8789 | `https://open.bigmodel.cn/api/paas/v4` | `ZHIPUAI_API_KEY` | 按量 API；套餐请用下一行 |
-| GLM Coding Plan | 8791 | `https://open.bigmodel.cn/api/coding/paas/v4` | `ZHIPU_CODING_API_KEY` | `glm-5.3`, `glm-5.3-flash` |
+| GLM Coding Plan | 8791 | `https://open.bigmodel.cn/api/coding/paas/v4` | `ZHIPU_CODING_API_KEY` | `glm-5.4`, `glm-5.3`, `glm-5.3-flash` |
 | Kimi | 8790 | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY` | `kimi-k3`, `kimi-k2.7-code` |
 
 统一网关端口：**8786**（`domestic_models_gateway.py`）。模型路由表：`tricks-for-cluster/domestic_model_routes.conf`。

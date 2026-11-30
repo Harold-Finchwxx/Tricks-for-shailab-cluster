@@ -244,3 +244,8 @@ auth 已恢复时：**取消悬挂的 login**，不要并行再开一个 device 
 - 镜像保存实验：工具与 `/root/.qoder-cn` 配置放镜像侧；PVC 仅作数据与 auth mirror。
 - Humanize / qoderclicn 升级后复查：`setup_qoderclicn_zh.sh`、`qoder-cli.sh`、Stop hook 的 HOME/proxy/backup 逻辑是否还在。
 - 本文件应同时存在于 **`/root/tricks-for-cluster/`** 与 **`/wangxuanxu/tricks-for-cluster/`**；修改后请两边同步。
+
+
+## 2026-11-28：Kimi 国内直连恢复（同型号，不替换审查能力）
+
+Kimi订阅用量ACTIVE不等于Qoder预设可调用。本次海外api.kimi.ai模型目录403，国内api.kimi.com目录200且含k3.1-pro；国内Responses最小high请求200/completed。Qoder旧自定义通道401、原生kmodel_latest403，不能据此断言Kimi套餐过期。通过官方`/model`→Custom→Add→OpenAI-compatible→Responses向导，明确Base URL为`https://api.kimi.com/coding/v1`、Model ID为`k3.1-pro`，声明支持high并用调用参数`--reasoning-effort high`；新名字用于避免旧路由名称歧义。凭据只交官方向导，不能写项目/工具输入/日志；用户设置文件权限收紧0600。用Qoder同型号最小请求实际exit0后，才用Humanize官方模型helper切当前会话并在同轮重试完整审查。不要手工写BYOK字段，不把小请求/模型列表当独立审查通过。Qoder用量字段可能报告0，未测成本保持UNKNOWN。官方依据：https://docs.qoder.cn/cli/custom-models 及 https://www.kimi.com/code/docs/third-party-tools/codex 。

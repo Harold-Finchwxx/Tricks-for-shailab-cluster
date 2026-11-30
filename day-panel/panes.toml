@@ -1,0 +1,20 @@
+# day-panel 默认窗格。可复制到 ~/.config/day-panel/panes.toml 覆盖或增补。
+# 每个 [[pane]]：id / title / command；可选 enabled=false 关闭。
+
+session_name = "day-panel"
+
+[[pane]]
+id = "gpu"
+title = "team-gpu"
+command = "team-gpu -w 10"
+
+[[pane]]
+id = "usage"
+title = "cn-usage"
+command = "codex-cn-usage --watch 60"
+
+[[pane]]
+id = "rate"
+title = "output-rate"
+# output-rate 本身是一次性快照；用 watch 做实时刷新
+command = "watch -n 30 -c output-rate"

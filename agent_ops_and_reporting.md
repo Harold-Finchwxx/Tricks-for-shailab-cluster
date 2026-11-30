@@ -294,3 +294,9 @@ InternData-S1-multiview 原会话的 launcher 参数为 `danger-full-access`，�
 交接证据位于工作区project/humanize-codex-qoder/outputs/issue-56/runtime-upgrade/upgrade-summary.json；敏感备份位置仅记同目录本地local-backup-index.json，不提交。后续重装须保留retained-protections.patch，不裸覆盖丢失既有保护。新技能在后续回合使用。
 
 **待镜像保存/正式生产备份**：系统侧/root/.agents/skills已更新，前后私有PVC备份完成；请保存开发机镜像或确认正式生产备份，以便重启/迁移后恢复。用户级模型及effort缺省值本次未改，以现有配置为准。
+
+### 2026-11-28：原生审查的Kimi国内通道恢复
+
+用户授权GLM到期后热替换Kimi K3.1-Pro high。Kimi用量ACTIVE与国内Responses真实推理成功，旧Qoder自定义401和原生403不代表Kimi套餐失效。通过官方/model向导新建明确国内Responses同型号入口，先验证Qoder小请求，再实际完成1843.456秒完整high审查，原生框架自动推进，未手改轮数/取消。既有全局默认选择已用官方菜单恢复，项目/会话显式审查入口单独保留；未手编BYOK、凭据未入项目/日志/云，私有设置权限0600。详细步骤见codex_qoder_auth_and_review_troubleshoot.md对应日期节。
+
+**待镜像保存/生产备份**：专用Qoder入口配置位于/root系统侧，迁移或重启前请保存镜像或按既有凭据安全方式备份；不可把明文凭据写入本报告、团队盘或Git。个人PVC已有无秘密排障说明，任务不因此暂停。

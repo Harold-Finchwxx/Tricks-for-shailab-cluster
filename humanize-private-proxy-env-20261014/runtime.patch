@@ -1,0 +1,59 @@
+--- lib/qoder-cli.sh.before
++++ lib/qoder-cli.sh
+@@ -164,17 +164,11 @@
+     case "$action" in
+         set)
+             proxy_url="$(humanize_qoder_proxy_url)"
+-            HUMANIZE_QODER_ENV_PREFIX=(
+-                env
+-                "HOME=${HOME}"
+-                "HTTP_PROXY=$proxy_url"
+-                "HTTPS_PROXY=$proxy_url"
+-                "http_proxy=$proxy_url"
+-                "https_proxy=$proxy_url"
+-                "ALL_PROXY=$proxy_url"
+-                "all_proxy=$proxy_url"
+-                "PROXY_URL=$proxy_url"
+-            )
++            # Keep proxy authentication out of timeout/env process arguments.
++            export HTTP_PROXY="$proxy_url" HTTPS_PROXY="$proxy_url"
++            export http_proxy="$proxy_url" https_proxy="$proxy_url"
++            export ALL_PROXY="$proxy_url" all_proxy="$proxy_url" PROXY_URL="$proxy_url"
++            HUMANIZE_QODER_ENV_PREFIX=(env "HOME=${HOME}")
+             ;;
+         unset)
+             HUMANIZE_QODER_ENV_PREFIX=(
+@@ -192,17 +186,11 @@
+             # Always pin HOME and prefer the explicit Authentik PROXY_URL when set.
+             proxy_url="$(humanize_qoder_explicit_proxy_url 2>/dev/null || true)"
+             if [[ -n "$proxy_url" ]]; then
+-                HUMANIZE_QODER_ENV_PREFIX=(
+-                    env
+-                    "HOME=${HOME}"
+-                    "HTTP_PROXY=$proxy_url"
+-                    "HTTPS_PROXY=$proxy_url"
+-                    "http_proxy=$proxy_url"
+-                    "https_proxy=$proxy_url"
+-                    "ALL_PROXY=$proxy_url"
+-                    "all_proxy=$proxy_url"
+-                    "PROXY_URL=$proxy_url"
+-                )
++                # Keep proxy authentication out of timeout/env process arguments.
++                export HTTP_PROXY="$proxy_url" HTTPS_PROXY="$proxy_url"
++                export http_proxy="$proxy_url" https_proxy="$proxy_url"
++                export ALL_PROXY="$proxy_url" all_proxy="$proxy_url" PROXY_URL="$proxy_url"
++                HUMANIZE_QODER_ENV_PREFIX=(env "HOME=${HOME}")
+             else
+                 HUMANIZE_QODER_ENV_PREFIX=(
+                     env
+--- ask-qoder.sh.before
++++ ask-qoder.sh
+@@ -401,7 +401,7 @@
+ echo "ask-qoder: cache=$CACHE_DIR" >&2
+ echo "ask-qoder: running $QODER_CLI_DISPLAY_NAME..." >&2
+ if [[ "$QODER_PROXY_ACTION" == "set" ]]; then
+-    echo "ask-qoder: proxy=$(humanize_qoder_proxy_url)" >&2
++    echo "ask-qoder: proxy=configured (credentials redacted)" >&2
+ elif [[ "$QODER_PROXY_ACTION" == "unset" ]]; then
+     echo "ask-qoder: proxy=disabled" >&2
+ fi
