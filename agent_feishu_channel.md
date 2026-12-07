@@ -43,6 +43,8 @@ wx-feishu pending      # 还等着回复的问题
 
 由框架托管的会话（hmz 的 builder、监督者等）不受这个钩子影响，它们有自己的通知。
 
+**`tell` 和 `ask` 也拒绝在框架托管的会话里用**：环境里有 hmz 的标记（`HUMANIZE_HOME`、`HUMANIZE_PERSONALIZED`），或者当前目录里有一个还在跑的 RLCR 循环（`.hmz/rlcr/*/state.md`、`.humanize/rlcr/*/state.md`）时，它不发，并在标准错误里说明原因；确实要发加 `--allow-framework`。原因：规则写在全局约束文档里，自动流程里的 agent 也读得到；2026-12-07 17:02 至 17:24 UTC 就有三个 hmz 循环里的 agent 照着它自己在群里问「要不要开 issue」并原地等回复，其中一个循环因此耗尽了时间预算。
+
 ## 给各个 agent 接线
 
 **约束文档里的规则**（已写进五份：`/root/.qoder-cn/AGENTS.md`、`/root/.codex/AGENTS.md`、`/wangxuanxu/.codex/AGENTS.md`、`/wam-model/wangxuanxu/codex-home/AGENTS.md`、`/wangxuanxu/.claude/CLAUDE.md`）：
@@ -90,7 +92,7 @@ Codex 每轮结束会带着这一轮的结果调用它。和 QoderCN 的不同�
 
 ## 试过的
 
-- 离线：`test_wx_feishu.py` 的 28 项，用内存里的一个群把发、等、读、认领、唤醒都走了一遍。
+- 离线：`test_wx_feishu.py` 的 29 项，用内存里的一个群把发、等、读、认领、唤醒都走了一遍。
 - 真实（2026-12-07 16:19 至 16:35 UTC，都在「agent 对话」群）：`inbox` 读到了用户亲手回的「1」；`tell`、`ask`（等到了话题里的回复并回「已收到」）各一次。
 - 真实的会话（QoderCN，一个没有人接入的 tmux 会话）：agent 答完「收到」后，钩子发出完成通知；模拟用户在话题里回复「请再回复四个字：明白了」，agent 被唤醒，读到全文，答了「明白了」。无人值守的 `-p` 方式也试过，同样被唤醒。
 - Codex（2026-12-07 16:47 至 16:56 UTC）：无人接入的 `codex exec` 和终端里的 Codex 各试了一次，完成通知发出，内部起标题的小轮次被过滤（第一版漏了它，发过一条 `{"title":"确认收悉"}`，已修）；模拟的回复被读到了，`codex queue --resume` 回答「已排队，但没法恢复会话」。

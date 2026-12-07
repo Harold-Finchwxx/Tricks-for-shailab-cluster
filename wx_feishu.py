@@ -326,6 +326,33 @@ def framework_loop(where: str) -> bool:
     return any(next(Path(where).glob(pattern), None) is not None for pattern in LOOP_STATES)
 
 
+def framework_run() -> str:
+    """Why this session is a framework's own, where it is: its loops have notices of their own."""
+    if os.environ.get("WX_FEISHU_HOOKS") == "0":
+        return ""
+    for one in FRAMEWORK:
+        if os.environ.get(one):
+            return f"这个会话的环境里有 {one}，它是 hmz 托管的"
+    if framework_loop(os.getcwd()):
+        return "这个目录里有一个还在跑的 RLCR 循环，这个会话是它的一部分"
+    return ""
+
+
+def tell_or_ask(channel: Channel, args: argparse.Namespace) -> bool:
+    """What `tell` and `ask` say first: whether this is a session that should keep out of the chat.
+
+    An agent inside an automated loop reads the same rules as everybody else, and would tell the
+    person of a loop's own doings -- or stop and wait for an answer the loop cannot give it time
+    for. It is told so and nothing is sent.
+    """
+    why = framework_run() if not args.allow_framework else ""
+    if not why:
+        return False
+    print(f"wx-feishu: 没有发。{why}；自动流程有自己的通知，不要在它里面用这个工具（需要人决定的事按流程本身的规矩上报）。"
+          f"确实要发，加 --allow-framework。", file=sys.stderr)
+    return True
+
+
 def watched() -> bool:
     """Whether somebody has the terminal session the agent runs in open, by tmux's own count."""
     pane, socket = os.environ.get("TMUX_PANE", ""), (os.environ.get("TMUX") or "").split(",")[0]
@@ -659,6 +686,8 @@ def do_setup(channel: Channel, args: argparse.Namespace) -> int:
 
 
 def do_tell(channel: Channel, args: argparse.Namespace) -> int:
+    if tell_or_ask(channel, args):
+        return MISUSED
     if not channel.load(args.chat, args.config_dir):
         print("wx-feishu: 还没有设置群。先执行 wx-feishu setup --chat <群的 id>。", file=sys.stderr)
         return MISUSED
@@ -671,6 +700,8 @@ def do_tell(channel: Channel, args: argparse.Namespace) -> int:
 
 
 def do_ask(channel: Channel, args: argparse.Namespace) -> int:
+    if tell_or_ask(channel, args):
+        return MISUSED
     if not channel.load(args.chat, args.config_dir):
         print("wx-feishu: 还没有设置群。先执行 wx-feishu setup --chat <群的 id>。", file=sys.stderr)
         return MISUSED
@@ -797,6 +828,7 @@ def parser() -> argparse.ArgumentParser:
 
     tell = one.add_parser("tell", parents=[common], help="发一条消息，不等回复")
     with_text(tell)
+    tell.add_argument("--allow-framework", action="store_true", help="明知道是自动流程托管的会话也要发")
     tell.set_defaults(do=do_tell)
 
     ask = one.add_parser("ask", parents=[common], help="发一个问题，等对方在飞书里回复")
@@ -806,6 +838,7 @@ def parser() -> argparse.ArgumentParser:
     ask.add_argument("--every", type=float, default=POLL_EVERY, help="每隔多少秒看一次")
     ask.add_argument("--no-wait", action="store_true", help="只发不等；之后用 check 查")
     ask.add_argument("--no-ack", action="store_true", help="收到回复后不在话题里回一句“已收到”")
+    ask.add_argument("--allow-framework", action="store_true", help="明知道是自动流程托管的会话也要问")
     ask.set_defaults(do=do_ask)
 
     one.add_parser("check", parents=[common], help="查有没有新的回复或留言，不等待").set_defaults(do=do_check)

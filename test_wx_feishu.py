@@ -116,6 +116,24 @@ def test_setup_keeps_the_chat_and_sends_as_the_bot(rigged, capsys):
     assert channel.config_dir == "/私人/lark", "the account's own configuration directory is used"
 
 
+def test_an_agent_inside_an_automated_loop_is_kept_out_of_the_chat(rigged, capsys, monkeypatch, tmp_path):
+    chat, _, channel = rigged
+    monkeypatch.setenv("HUMANIZE_HOME", "/state/hmz")
+    assert wx.main(["ask", "可以开始了吗？", "--no-wait"], channel) == wx.MISUSED
+    assert wx.main(["tell", "做完了。"], channel) == wx.MISUSED
+    err = capsys.readouterr().err
+    assert "hmz 托管" in err and "不要在它里面用这个工具" in err
+    monkeypatch.delenv("HUMANIZE_HOME")
+    assert wx.main(["ask", "可以开始了吗？", "--no-wait"], channel) == 0, "no loop, no marker: an ordinary session may ask"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".humanize/rlcr/x").mkdir(parents=True)
+    (tmp_path / ".humanize/rlcr/x/state.md").write_text("current_round: 1\n")
+    assert wx.main(["tell", "做完了。"], channel) == wx.MISUSED and "RLCR 循环" in capsys.readouterr().err
+    assert wx.main(["tell", "做完了。", "--allow-framework"], channel) == 0
+    sent = [one for one in chat.calls if one[:2] == ["im", "+messages-send"]]
+    assert len(sent) == 2, "the ask, then the one that insisted"
+
+
 def test_a_tell_that_cannot_be_sent_says_so(rigged, capsys):
     chat, _, channel = rigged
     chat.down = True
