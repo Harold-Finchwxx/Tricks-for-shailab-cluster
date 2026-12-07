@@ -37,13 +37,15 @@ wx-feishu pending      # 还等着回复的问题
 2. 没有人开着这个会话所在的终端（按 tmux 自己的“是否有人接入”算）；
 3. 这一轮不短于 2 分钟（随口一问不值得发一条）。
 
+有一条例外：**被你在飞书里的回复唤醒的那一轮**不受上面三条限制，它的结果一定发回去——你在等这个结果。
+
 发出之后钩子会**再听 30 分钟**：你在这条消息下回复，agent 会被唤醒，先执行 `wx-feishu last` 读到你的回复全文，再照着做。过了 30 分钟，你的话留在这个工具的账本里：你下次在终端里给这个会话任何提示时，它会自动被带进上下文；agent 也可以随时 `wx-feishu check`。
 
 由框架托管的会话（hmz 的 builder、监督者等）不受这个钩子影响，它们有自己的通知。
 
 ## 给各个 agent 接线
 
-**约束文档里的规则**（已写进 `/root/.qoder-cn/AGENTS.md`；Codex、Claude Code 的文档同样要加）：
+**约束文档里的规则**（已写进五份：`/root/.qoder-cn/AGENTS.md`、`/root/.codex/AGENTS.md`、`/wangxuanxu/.codex/AGENTS.md`、`/wam-model/wangxuanxu/codex-home/AGENTS.md`、`/wangxuanxu/.claude/CLAUDE.md`）：
 
 - 需要用户决定、授权、确认时：`wx-feishu ask "<问题>" --choices "甲|乙" --wait 2h --from <项目名>`。
 - 任务完成、或中途有必须让用户知道的状态时：`wx-feishu tell "<内容>" --from <项目名>`。只在这两种时候发。
@@ -53,9 +55,9 @@ wx-feishu pending      # 还等着回复的问题
 
 | agent | 配置位置 | 做了没有 |
 |---|---|---|
-| QoderCN | `/root/.qoder-cn/settings.json` 的 `hooks.Stop`（`asyncRewake`）和 `hooks.UserPromptSubmit` | 已做，见下 |
-| Codex | `~/.codex/config.toml` 的 `notify` | 待做 |
-| Claude Code | `~/.claude/settings.json` 的 hooks | 待做 |
+| QoderCN | `/root/.qoder-cn/settings.json` 的 `hooks.Stop`（`asyncRewake`）和 `hooks.UserPromptSubmit` | 已做（2026-12-07 16:37 UTC；新开的会话生效），见下 |
+| Codex | `~/.codex/config.toml` 的 `notify` | 没有做；任务完成时要靠 agent 自己 `tell` |
+| Claude Code | `~/.claude/settings.json` 的 hooks | 没有做；任务完成时要靠 agent 自己 `tell` |
 
 QoderCN 的两段配置：
 
@@ -69,6 +71,13 @@ QoderCN 的两段配置：
 ```
 
 想让某个会话不用钩子：在那个会话里设 `WX_FEISHU_HOOKS=0`。
+
+## 试过的
+
+- 离线：`test_wx_feishu.py` 的 20 项，用内存里的一个群把发、等、读、认领、唤醒都走了一遍。
+- 真实（2026-12-07 16:19 至 16:35 UTC，都在「agent 对话」群）：`inbox` 读到了用户亲手回的「1」；`tell`、`ask`（等到了话题里的回复并回「已收到」）各一次。
+- 真实的会话（QoderCN，一个没有人接入的 tmux 会话）：agent 答完「收到」后，钩子发出完成通知；模拟用户在话题里回复「请再回复四个字：明白了」，agent 被唤醒，读到全文，答了「明白了」。无人值守的 `-p` 方式也试过，同样被唤醒。
+- 没有试过的：Codex、Claude Code 上的接线；一条回复带图片；同时有两个以上问题在等回复时在群里直接回复（按规则会归到最近那个问题，没有在真实群里试）。
 
 ## 怎么试
 

@@ -15,6 +15,7 @@
 | **团队 GPU 看板** | **[`team-gpu-dashboard/README.md`](team-gpu-dashboard/README.md)** | **ClusterX 全队列 GPU 占用、剩余量及排队计划单屏监控** |
 | **运维纪律 / 报告** | **[`agent_ops_and_reporting.md`](agent_ops_and_reporting.md)** | **文档双写、镜像备份提醒、agent-exec-report** |
 | **面向人的表达** | **[`HUMAN-FACING-OUTPUT.md`](HUMAN-FACING-OUTPUT.md)** | **所有 agent 写给人的文字的约束（强制）：先说现状、交代位置、不用行话和压缩简写** |
+| **和 agent 对话** | **[`agent_feishu_channel.md`](agent_feishu_channel.md)**、`wx_feishu.py` | **`wx-feishu`：任何 agent 通过个人飞书向用户报完成、发问并读回复；含会话结束钩子** |
 | **写报告脚本** | [`scripts/write_agent_exec_report.sh`](scripts/write_agent_exec_report.sh) | 北京时间时段报告（删除安全） |
 
 团队工作区入口：`/wam-model/wangxuanxu/ENVIRONMENT.md` · Agent 规则：`/wam-model/wangxuanxu/codex-home/AGENTS.md`  
