@@ -119,8 +119,12 @@ class Channel:
         held.sort(key=lambda one: int(one.get("position") or 0))
         self._write(self.state / "asks.jsonl", "".join(json.dumps(one, ensure_ascii=False) + "\n" for one in held))
 
-    def sent_since(self, began: float) -> bool:
-        """Whether anything was sent from this account since `began` (seconds): the agent told already."""
+    def sent_since(self, began: float, thread: str = "") -> bool:
+        """Whether anything was sent since `began` (seconds): the agent told already.
+
+        Where `thread` names a session, only what that session sent counts: another agent's
+        message a moment ago is no reason to leave this one untold.
+        """
         try:
             lines = (self.state / "sent.jsonl").read_text(encoding="utf-8").splitlines()[-200:]
         except OSError:
@@ -130,7 +134,7 @@ class Channel:
                 one = json.loads(line)
             except ValueError:
                 continue
-            if float(one.get("at") or 0) >= began:
+            if float(one.get("at") or 0) >= began and (not thread or one.get("thread") == thread):
                 return True
         return False
 
@@ -169,13 +173,13 @@ class Channel:
 
     # -- sending and reading
 
-    def send(self, text: str) -> dict[str, Any]:
+    def send(self, text: str, thread: str = "") -> dict[str, Any]:
         """Sends one message; the id and time lark-cli gives it, or {} where it was not sent."""
         said = self.ask(["im", "+messages-send", "--as", self.who, "--chat-id", self.chat, "--markdown", text])
         if not (said.get("ok") and isinstance(said.get("data"), dict)):
             return {}
         with open(self.state / "sent.jsonl", "a", encoding="utf-8") as stream:
-            stream.write(json.dumps({"at": time.time(), "id": said["data"].get("message_id")}) + "\n")
+            stream.write(json.dumps({"at": time.time(), "id": said["data"].get("message_id"), "thread": thread}) + "\n")
         return said
 
     def reply_in_thread(self, root: str, text: str) -> bool:
@@ -268,6 +272,60 @@ class Channel:
 FRAMEWORK = ("HUMANIZE_HOME", "HUMANIZE_PERSONALIZED")
 
 
+#: What Codex asks of itself between a person's turns: a turn that only names the last one. Its
+#: notice would be a title in a JSON wrapper, told of as work done.
+CODEX_INTERNAL = ("Generate a concise, single-line task title",)
+
+#: How long after one notice an identical one is the same turn told of twice.
+SAME_AGAIN = 120.0
+
+
+def codex_internal(asked: list[str], said: str) -> bool:
+    """Whether a turn Codex told of is its own housekeeping rather than a person's turn."""
+    last = asked[-1].strip() if asked else ""
+    if last.startswith(CODEX_INTERNAL):
+        return True
+    try:
+        return isinstance(json.loads(said), dict) and set(json.loads(said)) == {"title"}
+    except ValueError:
+        return False
+
+
+def told_already(channel: "Channel", question: str, said: str) -> bool:
+    """Whether this very notice went out a moment ago: Codex can end one turn twice over."""
+    began = time.time() - SAME_AGAIN
+    for one in reversed(channel.asks()):
+        if one.get("kind") != "done" or float(one.get("told_at") or 0) < began:
+            continue
+        if one.get("question") == question and one.get("said") == said[:200]:
+            return True
+    return False
+
+
+def done_message(said: str, turn: str, spent: float | None, tag: str, model: str, *, carries: bool = True) -> str:
+    lines = [f"**【会话任务已完成】{turn or '（这一轮没有标题）'}**", "", f"项目：{tag}。"]
+    if spent is not None:
+        lines += [f"这一轮用了 {spent / 60:.0f} 分钟。"]
+    if model:
+        lines += [f"干活的模型：{model}。"]
+    lines += ["", said.strip() or "（这一轮没有留下文字）", ""]
+    if carries:
+        lines += ["—— 有话要交代：在这条消息下回复。接下来的 30 分钟里，agent 收到就接着做；过了就在终端里说。"]
+    else:
+        lines += ["—— 有话要交代：可以在这条消息下回复，回复会记下来并排进这个会话，它下次恢复时才看得到；"
+                  "要它马上接着做，请回到终端。"]
+    return "\n".join(lines)
+
+
+#: What a framework leaves in a project while one of its loops is running there. A session opened
+#: in such a project is the framework's own, whoever started the process.
+LOOP_STATES = (".humanize/rlcr/*/state.md", ".hmz/rlcr/*/state.md")
+
+
+def framework_loop(where: str) -> bool:
+    return any(next(Path(where).glob(pattern), None) is not None for pattern in LOOP_STATES)
+
+
 def watched() -> bool:
     """Whether somebody has the terminal session the agent runs in open, by tmux's own count."""
     pane, socket = os.environ.get("TMUX_PANE", ""), (os.environ.get("TMUX") or "").split(",")[0]
@@ -289,17 +347,6 @@ def given_by_host() -> dict[str, Any]:
     return said if isinstance(said, dict) else {}
 
 
-def done_message(said: str, turn: str, spent: float | None, tag: str, model: str) -> str:
-    lines = [f"**【会话任务已完成】{turn or '（这一轮没有标题）'}**", "", f"项目：{tag}。"]
-    if spent is not None:
-        lines += [f"这一轮用了 {spent / 60:.0f} 分钟。"]
-    if model:
-        lines += [f"干活的模型：{model}。"]
-    lines += ["", said.strip() or "（这一轮没有留下文字）", "",
-              "—— 有话要交代：在这条消息下回复。接下来的 30 分钟里，agent 收到就接着做；过了就在终端里说。"]
-    return "\n".join(lines)
-
-
 def do_done(channel: Channel, args: argparse.Namespace) -> int:
     """What runs when an agent ends its turn: tell the person, then listen for an answer for a while.
 
@@ -312,6 +359,8 @@ def do_done(channel: Channel, args: argparse.Namespace) -> int:
         return 0
     if os.environ.get("WX_FEISHU_HOOKS") == "0" or any(os.environ.get(one) for one in FRAMEWORK):
         return 0
+    if framework_loop(str(given.get("cwd") or os.getcwd())):
+        return 0
     if not channel.load(args.chat, args.config_dir) or not channel.state.joinpath("config.json").is_file():
         return 0
     info = given.get("parent_business_info") or {}
@@ -319,6 +368,8 @@ def do_done(channel: Channel, args: argparse.Namespace) -> int:
     spent = (time.time() - began) if began else None
     said = str(given.get("last_assistant_message") or "")
     turn = str(info.get("name") or "")
+    if turn.startswith("<"):
+        turn = heading(said)  # the host's own name for a turn it was woken into
     tag = where_from(args.from_) if args.from_ else Path(str(given.get("cwd") or os.getcwd())).name
     answering = bool(began) and channel.answered_since(began)
     if not args.always and not answering:
@@ -335,8 +386,8 @@ def do_done(channel: Channel, args: argparse.Namespace) -> int:
     ident = str(sent["data"].get("message_id"))
     messages = channel.timeline()
     position, thread = channel.position_of(ident, messages)
-    ask = {"id": ident, "position": position, "thread": thread, "at": stamp(), "from": tag, "kind": "done",
-           "question": turn or heading(said), "choices": [], "answers": []}
+    ask = {"id": ident, "position": position, "thread": thread, "at": stamp(), "told_at": time.time(), "from": tag,
+           "kind": "done", "question": turn or heading(said), "said": said[:200], "choices": [], "answers": []}
     channel.keep(ask)
     if args.listen <= 0:
         return 0
@@ -346,6 +397,168 @@ def do_done(channel: Channel, args: argparse.Namespace) -> int:
         print(f"用户在飞书里回复了你刚完成的会话（回复的开头：「{answer[:120]}」）。执行 wx-feishu last 读取回复全文，然后照它的意思继续。",
               file=sys.stderr)
         return 2
+    return 0
+
+
+def do_codex(channel: Channel, args: argparse.Namespace) -> int:
+    """What Codex runs at the end of a turn, as its `notify` program: the turn's result is told of,
+    and a listener left behind carries an answer back into the session.
+
+    Codex hands one JSON argument. It does not say when the turn began, so a turn is left alone
+    where the same session sent something in the last ten minutes, and told of otherwise.
+    """
+    try:
+        given = json.loads(args.payload) if args.payload else ""
+    except ValueError:
+        return 0
+    if not isinstance(given, dict) or given.get("type") != "agent-turn-complete":
+        return 0
+    channel.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(channel.state / "codex-notify.jsonl", "a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"at": stamp(), **given}, ensure_ascii=False) + "\n")
+    if os.environ.get("WX_FEISHU_HOOKS") == "0" or any(os.environ.get(one) for one in FRAMEWORK):
+        return 0
+    where = str(given.get("cwd") or os.getcwd())
+    if framework_loop(where):
+        return 0
+    if not channel.load(args.chat, args.config_dir) or not channel.state.joinpath("config.json").is_file():
+        return 0
+    if watched():
+        return 0
+    thread = str(given.get("thread-id") or "")
+    if channel.sent_since(time.time() - args.quiet, thread):
+        return 0
+    asked = [str(one) for one in given.get("input-messages") or [] if one]
+    said = str(given.get("last-assistant-message") or "")
+    if codex_internal(asked, said) or told_already(channel, heading(asked[-1]) if asked else "", said):
+        return 0
+    turn = heading(asked[-1]) if asked else ""
+    sent = channel.send(done_message(said, turn, None, Path(where).name, "", carries=False), thread)
+    if not sent:
+        return 0
+    ident = str(sent["data"].get("message_id"))
+    messages = channel.timeline()
+    position, feishu_thread = channel.position_of(ident, messages)
+    ask = {"id": ident, "position": position, "thread": feishu_thread, "session": thread, "at": stamp(),
+           "told_at": time.time(), "from": Path(where).name, "kind": "done",
+           "question": turn or "（Codex 的一轮）", "said": said[:200], "choices": [], "answers": []}
+    channel.keep(ask)
+    if args.listen > 0 and thread:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "codex-listen", "--thread", thread,
+             "--id", ident, "--listen", str(args.listen)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    return 0
+
+
+def do_codex_listen(channel: Channel, args: argparse.Namespace) -> int:
+    """Left behind by `codex`: waits for the person's answer to one notice and carries it back."""
+    if not channel.load() or not channel.state.joinpath("config.json").is_file():
+        return 0
+    ask = next((one for one in channel.asks() if one["id"] == args.id), None)
+    if ask is None or ask.get("answers"):
+        return 0
+    if wait_for(channel, ask, args.listen, args.no_ack, args.every, quiet=True) != REPLY_CAME:
+        return 0
+    answer = ask["answers"][-1]["text"]
+    try:
+        done = subprocess.run(
+            ["codex", "queue", "--thread", args.thread, "--message",
+             "用户在飞书里回复了你刚完成的会话，回复是：「" + answer + "」。照它的意思继续；做完用 wx-feishu tell 把结果发回去。",
+             "--resume"],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        carried = done.returncode == 0
+        said = (done.stdout + done.stderr).strip()[-300:]
+    except (OSError, subprocess.SubprocessError) as error:
+        carried, said = False, f"{type(error).__name__}: {error}"[:300]
+    ask["carried"] = {"how": "codex queue", "ok": carried, "said": said, "at": stamp()}
+    channel.keep(ask)
+    if not carried:
+        channel.send(f"（你的回复已经读到，但没能送回 Codex 的那个会话：{said or "原因不明"}。请到终端里再说一次。）")
+    return 0
+
+
+def read_claude(transcript: str) -> tuple[float | None, str]:
+    """Of a Claude Code transcript: when the person's last prompt was given, and what the agent last said.
+
+    Claude Code's Stop hook hands no message of its own; its transcript does, one JSON line per
+    entry, with the agent's text under `message.content` and the time under `timestamp`.
+    """
+    began, said = None, ""
+    try:
+        lines = Path(transcript).read_text(encoding="utf-8").splitlines()[-400:]
+    except OSError:
+        return None, ""
+    for line in lines:
+        try:
+            one = json.loads(line)
+        except ValueError:
+            continue
+        if one.get("isSidechain") or one.get("isMeta"):
+            continue
+        message = one.get("message") or {}
+        content = message.get("content")
+        if one.get("type") == "user":
+            if isinstance(content, str) or any(isinstance(x, dict) and x.get("type") == "text" for x in content or []):
+                try:
+                    began = dt.datetime.fromisoformat(str(one.get("timestamp")).replace("Z", "+00:00")).timestamp()
+                except (TypeError, ValueError):
+                    pass
+        elif one.get("type") == "assistant" and isinstance(content, list):
+            text = "\n".join(str(x.get("text") or "") for x in content if isinstance(x, dict) and x.get("type") == "text").strip()
+            if text:
+                said = text
+    return began, said
+
+
+def do_claude(channel: Channel, args: argparse.Namespace) -> int:
+    """What Claude Code runs when the agent stops: told as QoderCN's is, from its transcript instead.
+
+    A reply is carried back the way Claude Code's Stop hooks have: the hook answers with
+    `decision: block` and the reason, and the agent goes on with the reason as what it was told.
+    """
+    given = given_by_host()
+    if not given or (given.get("hook_event_name") or "Stop") != "Stop":
+        return 0
+    if os.environ.get("WX_FEISHU_HOOKS") == "0" or any(os.environ.get(one) for one in FRAMEWORK):
+        return 0
+    where = str(given.get("cwd") or os.getcwd())
+    if framework_loop(where):
+        return 0
+    if not channel.load(args.chat, args.config_dir) or not channel.state.joinpath("config.json").is_file():
+        return 0
+    began, said = read_claude(str(given.get("transcript_path") or ""))
+    if not said:
+        return 0
+    spent = (time.time() - began) if began else None
+    tag = where_from(args.from_) if args.from_ else Path(where).name
+    answering = bool(began) and channel.answered_since(began)
+    if not answering:
+        if began and channel.sent_since(began):
+            return 0
+        if spent is not None and spent < args.min_turn:
+            return 0
+        if watched():
+            return 0
+    sent = channel.send(done_message(said, heading(said), spent, tag, ""), "")
+    if not sent:
+        return 0
+    ident = str(sent["data"].get("message_id"))
+    messages = channel.timeline()
+    position, thread = channel.position_of(ident, messages)
+    ask = {"id": ident, "position": position, "thread": thread, "at": stamp(), "told_at": time.time(), "from": tag,
+           "kind": "done", "question": heading(said), "said": said[:200], "choices": [], "answers": []}
+    channel.keep(ask)
+    if args.listen <= 0 or wait_for(channel, ask, args.listen, args.no_ack, args.every, quiet=True) != REPLY_CAME:
+        return 0
+    answer = ask["answers"][-1]["text"]
+    print(json.dumps({"decision": "block", "reason": (
+        "用户在飞书里回复了你刚完成的会话，回复是：「" + answer[:300] + "」。执行 wx-feishu last 读取回复全文，"
+        "然后照它的意思继续；做完用 wx-feishu tell 把结果发回去。"
+    )}, ensure_ascii=False))
     return 0
 
 
@@ -605,6 +818,25 @@ def parser() -> argparse.ArgumentParser:
     done.add_argument("--every", type=float, default=POLL_EVERY)
     done.set_defaults(do=do_done)
     one.add_parser("context", parents=[common], help="用户提交提示时的钩子：把飞书里没处理过的话带进来").set_defaults(do=do_context)
+    codex = one.add_parser("codex", parents=[common], help="Codex 的 notify 程序：一轮结束时发出结果，并留下一个听回复的进程")
+    codex.add_argument("payload", nargs="?", default="", help="Codex 传来的那一段 JSON")
+    codex.add_argument("--quiet", type=float, default=600.0, help="这十分钟里已经发过消息的，不再发")
+    codex.add_argument("--listen", type=float, default=1800.0, help="听多久回复；0 为不听")
+    codex.set_defaults(do=do_codex)
+    hearing = one.add_parser("codex-listen", parents=[common], help="codex 留下的进程：等到回复后送回那个会话")
+    hearing.add_argument("--thread", default="")
+    hearing.add_argument("--id", default="")
+    hearing.add_argument("--listen", type=float, default=1800.0)
+    hearing.add_argument("--every", type=float, default=POLL_EVERY)
+    hearing.add_argument("--no-ack", action="store_true")
+    hearing.set_defaults(do=do_codex_listen)
+    claude = one.add_parser("claude", parents=[common], help="Claude Code 的 Stop 钩子：从会话记录里取这一轮的结果，发出去并听回复")
+    claude.add_argument("--listen", type=float, default=1800.0, help="听多久回复；0 为不听")
+    claude.add_argument("--min-turn", type=float, default=120.0)
+    claude.add_argument("--from", dest="from_", default="")
+    claude.add_argument("--every", type=float, default=POLL_EVERY)
+    claude.add_argument("--no-ack", action="store_true")
+    claude.set_defaults(do=do_claude)
     one.add_parser("inbox", parents=[common], help="查对方主动发来的留言，不等待").set_defaults(do=do_inbox)
     one.add_parser("pending", parents=[common], help="列出还没回复的问题").set_defaults(do=do_pending)
     last = one.add_parser("last", parents=[common], help="最近读到的回复全文（被唤醒时先执行它）")

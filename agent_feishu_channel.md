@@ -56,8 +56,8 @@ wx-feishu pending      # 还等着回复的问题
 | agent | 配置位置 | 做了没有 |
 |---|---|---|
 | QoderCN | `/root/.qoder-cn/settings.json` 的 `hooks.Stop`（`asyncRewake`）和 `hooks.UserPromptSubmit` | 已做（2026-12-07 16:37 UTC；新开的会话生效），见下 |
-| Codex | `~/.codex/config.toml` 的 `notify` | 没有做；任务完成时要靠 agent 自己 `tell` |
-| Claude Code | `~/.claude/settings.json` 的 hooks | 没有做；任务完成时要靠 agent 自己 `tell` |
+| Codex | `~/.codex/config.toml` 顶层的 `notify = ["/wangxuanxu/bin/wx-feishu", "codex"]` | 已做（2026-12-07 16:46 UTC），见下 |
+| Claude Code | `~/.claude/settings.json` 的 hooks | **没有装、没有实测**：这台机器上 Claude Code 跑不起来。处理程序 `wx-feishu claude` 写好了并过了离线测试，配置见下 |
 
 QoderCN 的两段配置：
 
@@ -70,14 +70,31 @@ QoderCN 的两段配置：
 "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/wangxuanxu/bin/wx-feishu context", "timeout": 60}]}]
 ```
 
+**Codex 的一段配置**（`/root/.codex/config.toml` 顶层，第一个 `[` 之前）：
+
+```toml
+notify = ["/wangxuanxu/bin/wx-feishu", "codex"]
+```
+
+Codex 每轮结束会带着这一轮的结果调用它。和 QoderCN 的不同：Codex 的通知里不说这一轮什么时候开始，所以「随口一问不提醒」改成了「同一个会话十分钟内已经发过就不再发」；Codex 自己还会起一个「给这轮起标题」的内部小轮次，按它的提示词开头（`Generate a concise, single-line task title`）和输出形状认出来，不通知。你在飞书里的回复会由一个留下的进程排进那个 Codex 会话（`codex queue`），但**正在运行的终端会话不会马上被唤醒**——这台机器的 Codex 关着后台守护进程（`features.daemon_auto_start = false`）；通知里如实写着「要它马上接着做，请回到终端」。需要你决定的事，Codex 的 agent 应该用 `ask` 原地等你。
+
+**Claude Code 的一段配置**（没有装，等能实测时再装）：
+
+```jsonc
+"Stop": [{"hooks": [{"type": "command", "command": "/wangxuanxu/bin/wx-feishu claude --listen 1800", "timeout": 2100}]}]
+```
+
+它从 Claude Code 的会话记录里取这一轮最后的话，用 Claude Code 自己的 `decision: block` 把你的回复带回去。
+
 想让某个会话不用钩子：在那个会话里设 `WX_FEISHU_HOOKS=0`。
 
 ## 试过的
 
-- 离线：`test_wx_feishu.py` 的 20 项，用内存里的一个群把发、等、读、认领、唤醒都走了一遍。
+- 离线：`test_wx_feishu.py` 的 28 项，用内存里的一个群把发、等、读、认领、唤醒都走了一遍。
 - 真实（2026-12-07 16:19 至 16:35 UTC，都在「agent 对话」群）：`inbox` 读到了用户亲手回的「1」；`tell`、`ask`（等到了话题里的回复并回「已收到」）各一次。
 - 真实的会话（QoderCN，一个没有人接入的 tmux 会话）：agent 答完「收到」后，钩子发出完成通知；模拟用户在话题里回复「请再回复四个字：明白了」，agent 被唤醒，读到全文，答了「明白了」。无人值守的 `-p` 方式也试过，同样被唤醒。
-- 没有试过的：Codex、Claude Code 上的接线；一条回复带图片；同时有两个以上问题在等回复时在群里直接回复（按规则会归到最近那个问题，没有在真实群里试）。
+- Codex（2026-12-07 16:47 至 16:56 UTC）：无人接入的 `codex exec` 和终端里的 Codex 各试了一次，完成通知发出，内部起标题的小轮次被过滤（第一版漏了它，发过一条 `{"title":"确认收悉"}`，已修）；模拟的回复被读到了，`codex queue --resume` 回答「已排队，但没法恢复会话」。
+- 没有试过的：Claude Code 的钩子（程序写好了，这台机器上跑不起来）；一条回复带图片；同时有两个以上问题在等回复时在群里直接回复（按规则会归到最近那个问题，没有在真实群里试）。
 
 ## 怎么试
 

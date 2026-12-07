@@ -55,7 +55,8 @@ class Chat:
         raise AssertionError(f"no message {root}")
 
     def after_listings(self, count: int, doing: object) -> None:
-        self.scheduled.append((count, doing))
+        """Has `doing` happen when the chat has been listed `count` more times."""
+        self.scheduled.append((self.listings + count, doing))
 
     def __call__(self, argv: list[str], config_dir: str) -> dict:
         self.calls.append(list(argv))
@@ -96,6 +97,8 @@ def rigged(tmp_path, monkeypatch):
     monkeypatch.setattr(wx, "_now", clock.monotonic)
     monkeypatch.setattr(wx, "_pause", clock.sleep)
     monkeypatch.setattr(wx, "where_from", lambda tag: tag or "demo")
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
     channel = wx.Channel(call=chat, state=tmp_path / "state")
     assert wx.main(["setup", "--chat", CHAT, "--config-dir", "/私人/lark"], channel) == 0
     return chat, clock, channel
@@ -333,9 +336,162 @@ def test_at_a_prompt_what_was_said_in_feishu_joins_it_and_nothing_is_said_when_n
     assert run_hook(channel, ["context"], {}, monkeypatch, HUMANIZE_HOME="/x") == (0, "", "")
 
 
+def test_a_project_where_a_framework_runs_a_loop_is_that_framework_s_own(tmp_path):
+    assert wx.framework_loop(str(tmp_path)) is False
+    (tmp_path / ".hmz/rlcr/2026-12-07_10-00-00").mkdir(parents=True)
+    assert wx.framework_loop(str(tmp_path)) is False, "a loop directory alone is not a running loop"
+    (tmp_path / ".hmz/rlcr/2026-12-07_10-00-00/state.md").write_text("current_round: 1\n")
+    assert wx.framework_loop(str(tmp_path)) is True
+    (tmp_path / ".hmz/rlcr/2026-12-07_10-00-00/state.md").unlink()
+    (tmp_path / ".humanize/rlcr/x").mkdir(parents=True)
+    (tmp_path / ".humanize/rlcr/x/state.md").write_text("current_round: 2\n")
+    assert wx.framework_loop(str(tmp_path)) is True
+    assert wx.framework_loop(str(tmp_path / "nowhere")) is False
+
+
+def codex_turn(cwd: str = "/work/login", thread: str = "th-1", asked: str = "把登录修好", said: str = "修好了。") -> str:
+    return json.dumps({"type": "agent-turn-complete", "thread-id": thread, "turn-id": "t-1", "cwd": cwd,
+                       "client": "codex_exec", "input-messages": [asked], "last-assistant-message": said}, ensure_ascii=False)
+
+
+def test_what_codex_hands_its_notify_program_at_a_turn_s_end_is_told_of_and_left_a_listener(rigged, monkeypatch):
+    chat, _, channel = rigged
+    left = []
+    monkeypatch.setattr(wx.subprocess, "Popen", lambda argv, **kw: left.append(argv))
+    code = wx.main(["codex", codex_turn(), "--listen", "600"], channel)
+    assert code == 0
+    (told,) = notices(chat)
+    assert told.startswith("**【会话任务已完成】把登录修好**") and "修好了。" in told and "项目：login。" in told and "这一轮用了" not in told
+    assert channel.asks()[-1]["kind"] == "done" and channel.asks()[-1]["thread"] == ""
+    assert len(left) == 1 and left[0][2:5] == ["codex-listen", "--thread", "th-1"] and left[0][-2:] == ["--listen", "600.0"]
+    code = wx.main(["codex", codex_turn()], channel)  # the same session told a moment ago: not told of again
+    assert code == 0 and len(notices(chat)) == 1 and len(left) == 1
+    assert wx.main(["codex", codex_turn(thread="th-9", asked="把登出也修好", said="也修好了。"), "--listen", "0"], channel) == 0
+    assert len(notices(chat)) == 2, "another session's turn is its own"
+    assert wx.main(["codex", codex_turn(thread="th-9", asked="把登出也修好", said="也修好了。"), "--listen", "0"], channel) == 0
+    assert len(notices(chat)) == 2, "the same turn ended twice over is told of once"
+
+
+def test_codex_s_own_turn_that_only_names_the_last_one_is_not_work_done(rigged, monkeypatch):
+    chat, _, channel = rigged
+    monkeypatch.setattr(wx.subprocess, "Popen", lambda argv, **kw: None)
+    naming = "Generate a concise, single-line task title of at most 36 characters and under 50 unicode codepoints"
+    assert wx.main(["codex", codex_turn(thread="a", asked=naming, said='{"title":"修登录"}'), "--listen", "0"], channel) == 0
+    assert wx.main(["codex", codex_turn(thread="b", said='{"title":"修登录"}'), "--listen", "0"], channel) == 0, "a title in a JSON wrapper"
+    assert notices(chat) == [] and channel.asks() == []
+
+
+def test_codex_s_notify_program_ignores_what_is_not_a_turn_that_ended_and_framework_sessions(rigged, monkeypatch, tmp_path):
+    chat, _, channel = rigged
+    left = []
+    seen = {}
+
+    def popen(argv, **kw):
+        left.append(argv)
+        seen.update(kw)
+
+    monkeypatch.setattr(wx.subprocess, "Popen", popen)
+    assert wx.main(["codex", json.dumps({"type": "something-else"}), "--listen", "600"], channel) == 0
+    assert wx.main(["codex", "not json", "--listen", "600"], channel) == 0
+    assert wx.main(["codex", "", "--listen", "600"], channel) == 0
+    (tmp_path / ".humanize/rlcr/x").mkdir(parents=True)
+    (tmp_path / ".humanize/rlcr/x/state.md").write_text("current_round: 1\n")
+    assert wx.main(["codex", codex_turn(str(tmp_path)), "--listen", "600"], channel) == 0
+    assert left == [] and notices(chat) == [] and chat.calls == [], "nothing is sent, nothing is left behind"
+    assert wx.main(["codex", codex_turn(), "--listen", "600"], channel) == 0
+    assert len(left) == 1 and seen.get("start_new_session") is True and seen.get("stdin") == -3
+
+
+def test_the_listener_carries_the_person_s_answer_back_into_the_codex_session_or_says_it_could_not(rigged, capsys, monkeypatch):
+    chat, _, channel = rigged
+    wx.main(["codex", codex_turn(), "--listen", "600"], channel)
+    ident = channel.asks()[-1]["id"]
+    ran = []
+
+    def run(argv, **_):
+        ran.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "queued", "")
+
+    monkeypatch.setattr(wx.subprocess, "run", run)
+    chat.after_listings(2, lambda: chat.person_replies_in_thread(ident, "再把测试补上"))
+    assert wx.main(["codex-listen", "--thread", "th-1", "--id", ident, "--listen", "60", "--every", "10"], channel) == 0
+    assert len(ran) == 1 and ran[0][:3] == ["codex", "queue", "--thread"] and ran[0][3] == "th-1"
+    assert "再把测试补上" in ran[0][ran[0].index("--message") + 1] and ran[0][-1] == "--resume"
+    assert channel.asks()[-1]["carried"] == {"how": "codex queue", "ok": True, "said": "queued", "at": channel.asks()[-1]["carried"]["at"]}
+
+    def failing(argv, **_):
+        return subprocess.CompletedProcess(argv, 1, "", "no such thread")
+
+    monkeypatch.setattr(wx.subprocess, "run", failing)
+    assert wx.main(["codex", codex_turn(thread="th-2", asked="把登出也修好", said="登出也修好了。"), "--listen", "0"], channel) == 0
+    second = channel.asks()[-1]["id"]
+    assert second != ident and len(notices(chat)) == 2
+    chat.after_listings(2, lambda: chat.person_says("继续"))
+    assert wx.main(["codex-listen", "--thread", "th-2", "--id", second, "--listen", "60", "--every", "10"], channel) == 0
+    assert channel.asks()[-1]["carried"]["ok"] is False
+    assert "没能送回 Codex 的那个会话" in chat.messages[-1]["content"] and "no such thread" in chat.messages[-1]["content"]
+
+
 def test_a_hook_that_cannot_read_its_input_or_has_no_chat_troubles_nobody(rigged, monkeypatch):
     chat, _, channel = rigged
     assert run_hook(channel, ["done", "--listen", "0"], None, monkeypatch) == (0, "", "")
     (channel.state / "config.json").unlink()
     assert run_hook(channel, ["done", "--listen", "30"], host(30), monkeypatch) == (0, "", "")
     assert chat.calls == []
+
+
+def claude_transcript(tmp_path, began_ago: float = 600, said: str = "登录修好了，测过。") -> str:
+    import datetime as dt
+    path = tmp_path / "transcript.jsonl"
+    at = dt.datetime.fromtimestamp(wx.time.time() - began_ago, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+
+    def line(**one):
+        return json.dumps(one, ensure_ascii=False)
+
+    path.write_text("\n".join([
+        line(type="user", timestamp="2026-12-07T10:00:00Z", message={"role": "user", "content": "早点的那句话"}),
+        line(type="assistant", timestamp="2026-12-07T10:00:05Z", message={"role": "assistant", "content": [{"type": "text", "text": "早些的回答"}]}),
+        line(type="user", timestamp=at, message={"role": "user", "content": [{"type": "text", "text": "把登录修好"}]}),
+        line(type="assistant", timestamp=at, message={"role": "assistant", "content": [{"type": "thinking", "thinking": "…"}]}),
+        line(type="user", timestamp=at, message={"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}),
+        line(type="assistant", timestamp=at, isSidechain=True, message={"role": "assistant", "content": [{"type": "text", "text": "子 agent 的话"}]}),
+        line(type="assistant", timestamp=at, message={"role": "assistant", "content": [{"type": "text", "text": said}]}),
+        line(type="system", timestamp=at, message={}),
+    ]) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def test_of_a_claude_code_transcript_when_the_person_last_spoke_and_what_the_agent_last_said(rigged, tmp_path):
+    began, said = wx.read_claude(claude_transcript(tmp_path))
+    assert said == "登录修好了，测过。" and abs(began - (wx.time.time() - 600)) < 5
+    assert wx.read_claude(str(tmp_path / "nowhere.jsonl")) == (None, "")
+
+
+def test_what_claude_code_s_stop_hook_does_told_as_qodercn_s_is_from_the_transcript(rigged, monkeypatch, tmp_path):
+    chat, clock, channel = rigged
+    chat.after_listings(2, lambda: chat.person_says("再把测试补上"))
+    code, out, err = run_hook(
+        channel, ["claude", "--listen", "60", "--every", "10"],
+        {"session_id": "s", "cwd": "/work/login", "hook_event_name": "Stop", "stop_hook_active": False,
+         "transcript_path": claude_transcript(tmp_path)},
+        monkeypatch,
+    )
+    assert code == 0 and err == ""
+    told = notices(chat)[0]
+    assert told.startswith("**【会话任务已完成】登录修好了，测过。**") and "这一轮用了 10 分钟" in told and "项目：login。" in told
+    said = json.loads(out)
+    assert said["decision"] == "block" and "再把测试补上" in said["reason"] and "wx-feishu last" in said["reason"]
+    assert channel.asks()[-1]["answers"][0]["text"] == "再把测试补上"
+
+
+def test_claude_code_s_stop_hook_leaves_a_quick_turn_a_framework_session_and_an_empty_transcript_alone(rigged, monkeypatch, tmp_path):
+    chat, _, channel = rigged
+    quick = {"session_id": "s", "cwd": "/work/login", "hook_event_name": "Stop", "transcript_path": claude_transcript(tmp_path, began_ago=20)}
+    assert run_hook(channel, ["claude", "--listen", "0"], quick, monkeypatch) == (0, "", "")
+    assert run_hook(channel, ["claude", "--listen", "0"], dict(quick, cwd=str(tmp_path / "loop")), monkeypatch, HUMANIZE_HOME="/x")[0] == 0
+    empty = {"session_id": "s", "cwd": "/work/login", "hook_event_name": "Stop", "transcript_path": str(tmp_path / "none.jsonl")}
+    assert run_hook(channel, ["claude", "--listen", "0"], empty, monkeypatch) == (0, "", "")
+    assert run_hook(channel, ["claude", "--listen", "0"], {}, monkeypatch) == (0, "", "")
+    other = {"session_id": "s", "cwd": "/work/login", "hook_event_name": "SubagentStop", "transcript_path": claude_transcript(tmp_path)}
+    assert run_hook(channel, ["claude", "--listen", "0"], other, monkeypatch) == (0, "", "")
+    assert notices(chat) == [] and chat.calls == []
