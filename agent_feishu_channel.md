@@ -1,0 +1,90 @@
+# 通过飞书和 agent 对话：`wx-feishu`
+
+> **它是什么**：一个命令行工具，任何能在终端里执行命令的 agent（QoderCN、Codex、Claude Code、脚本）都能用，通过你的个人飞书和你双向交流：任务做完时告诉你；需要你决定时把问题发给你、读你的回复。
+>
+> **它不是什么**：它和 hmz 的通知是两回事。hmz 的通知是自动流程**单方面报事**（`docs/wx-workflows.md` 3.9）；这里是**你和某个正在干活的 agent 之间的对话**。两边各用各的群：hmz 的通知在「hmz 通知」群，这个工具在「agent 对话」群。
+
+- 源码：`wx_feishu.py`；测试：`test_wx_feishu.py`（`python3 -m pytest -q test_wx_feishu.py`）。
+- 入口：`/wangxuanxu/bin/wx-feishu`。
+- 记下的东西：`/wangxuanxu/.local/state/wx-feishu/`（只有本用户能读）：`config.json`（群、发送身份、lark-cli 的配置目录）、`asks.jsonl`（每个问题和它的答复）、`sent.jsonl`（什么时候发过什么）。**凭据不在这里**，在 lark-cli 自己的配置目录里。
+
+## 怎么用
+
+```bash
+wx-feishu tell "任务做完了：……" --from 项目名          # 只发，不等
+wx-feishu ask "要不要顺便把测试也补上？" --choices "补上|先不补" --wait 2h --from 项目名
+                                                       # 发出去，等你在飞书里回复；最多等 2 小时
+wx-feishu check        # 有没有新的回复或留言（不等待）
+wx-feishu last         # 最近读到的一条回复的全文
+wx-feishu inbox        # 你主动发来的留言（不回答任何问题的那些）
+wx-feishu pending      # 还等着回复的问题
+```
+
+`ask` 把你的原话打印出来，答复对应某个选项时再加一行「（对应选项：……）」；退出码 0 是等到了，3 是没等到，2 是没发出去。`--wait` 可以写 `600`、`15m`、`2h`；`--no-wait` 只发不等。正文可以给 `--file 路径`，或者从标准输入读。
+
+## 你怎么回复
+
+- **在问题那条消息下回复**（长按或右键 → 回复，即“话题”）：一定是回答那个问题。
+- **直接在群里回复**：算作回答**最近一个**发出去的问题。
+- 同时有多个问题在等回复时，请在各自的话题里回复，这样不会串。
+- 每条回复被读到时，机器人会在原处回一句「已收到你的回复，agent 接着处理。」，你就知道它读到了。
+
+## 什么时候会自动提醒你（agent 所在会话的钩子）
+
+一轮会话结束时，如果下面三条都成立，钩子会把 agent 的最后一条回复发到飞书：
+
+1. 这一轮里 agent 自己没有用 `wx-feishu` 发过消息（已经发过就不重复）；
+2. 没有人开着这个会话所在的终端（按 tmux 自己的“是否有人接入”算）；
+3. 这一轮不短于 2 分钟（随口一问不值得发一条）。
+
+发出之后钩子会**再听 30 分钟**：你在这条消息下回复，agent 会被唤醒，先执行 `wx-feishu last` 读到你的回复全文，再照着做。过了 30 分钟，你的话留在这个工具的账本里：你下次在终端里给这个会话任何提示时，它会自动被带进上下文；agent 也可以随时 `wx-feishu check`。
+
+由框架托管的会话（hmz 的 builder、监督者等）不受这个钩子影响，它们有自己的通知。
+
+## 给各个 agent 接线
+
+**约束文档里的规则**（已写进 `/root/.qoder-cn/AGENTS.md`；Codex、Claude Code 的文档同样要加）：
+
+- 需要用户决定、授权、确认时：`wx-feishu ask "<问题>" --choices "甲|乙" --wait 2h --from <项目名>`。
+- 任务完成、或中途有必须让用户知道的状态时：`wx-feishu tell "<内容>" --from <项目名>`。只在这两种时候发。
+- 消息按 `HUMAN-FACING-OUTPUT.md` 写：先说现状和要不要用户做什么，不用行话。
+
+**钩子**（会话结束时兜底）：
+
+| agent | 配置位置 | 做了没有 |
+|---|---|---|
+| QoderCN | `/root/.qoder-cn/settings.json` 的 `hooks.Stop`（`asyncRewake`）和 `hooks.UserPromptSubmit` | 已做，见下 |
+| Codex | `~/.codex/config.toml` 的 `notify` | 待做 |
+| Claude Code | `~/.claude/settings.json` 的 hooks | 待做 |
+
+QoderCN 的两段配置：
+
+```jsonc
+"Stop": [{"hooks": [{"type": "command",
+  "command": "/wangxuanxu/bin/wx-feishu done --listen 1800",
+  "asyncRewake": true,
+  "rewakeSummary": "用户在飞书里回复了你刚完成的会话。执行 wx-feishu last 读取回复全文，然后照它的意思继续。",
+  "timeout": 2100}]}],
+"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/wangxuanxu/bin/wx-feishu context", "timeout": 60}]}]
+```
+
+想让某个会话不用钩子：在那个会话里设 `WX_FEISHU_HOOKS=0`。
+
+## 怎么试
+
+```bash
+python3 -m pytest -q test_wx_feishu.py        # 离线：一个活在内存里的群
+wx-feishu ask "工具联调：收到请回复。" --choices "可以了|还有问题" --wait 3m   # 真实：在飞书里回复它
+```
+
+## 怎么实现的（要紧的几处）
+
+- 发和读都走 `lark-cli`，以机器人的身份（凭证由应用自动获取，不过期）。读群消息用 `+chat-messages-list`：问题那条消息上带着它的 `thread_replies`，话题里的回复从那里读；群里的消息按 `message_position` 排序，晚于某个问题的就是它之后的回复。
+- 每个问题的位置和答复记在 `asks.jsonl`，按问题的 id 合并、整份替换地写。
+- 钩子从标准输入读 agent 宿主给它的这一轮信息（开始时间、这一轮的标题、agent 的最后一条回复）；没读到就什么都不做，绝不打扰会话。钩子的标准输出必须是空或 JSON，所以给 agent 的提示写在标准错误里，并用退出码 2 表示“把它叫醒”。
+
+## 已知的边界
+
+- `ask` 会让 agent 的那一轮停在那里等你（最多 `--wait`）。等不到时它如实报告，问题留在账本里。
+- 机器人读到的是文字；图片、文件不处理。
+- 这个机器人是“王炫绪的飞书 CLI（集群开发机）”这个应用；所有 agent 共用它一个身份，消息末尾的「来自」区分是谁发的。

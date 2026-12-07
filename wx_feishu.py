@@ -1,0 +1,622 @@
+#!/usr/bin/env python3
+"""wx-feishu -- an agent's two-way channel to one person over their own Feishu.
+
+    wx-feishu tell "<markdown>" [--file PATH] [--from WHO]      send; do not wait
+    wx-feishu ask "<question>" [--choices "a|b|c"] [--wait 2h]   send, then wait for the reply
+    wx-feishu check                                             new replies, without waiting
+    wx-feishu inbox                                             what the person sent unprompted
+    wx-feushu pending                                           asks not yet answered
+
+Any agent that can run a shell can use it: QoderCN, Codex, Claude Code, a script. It is apart from
+hmz's notices, which tell a person what an automated loop did; this is for a conversation.
+
+How a reply is told from another message
+----------------------------------------
+An ask is one message. A reply made under it (a thread reply) belongs to it. A message the person
+types in the chat belongs to the latest ask that was sent before it; where none was, it is theirs
+to say unprompted and waits in `inbox`. Two asks outstanding at once are answered in their threads.
+
+What is kept
+------------
+`~/.local/state/wx-feishu/` (0700): `config.json` (the chat, where the lark-cli configuration of
+the sending account lives) and `asks.jsonl` (every ask, with the replies it had). Nothing secret is
+kept here: the credentials stay in lark-cli's own configuration directory.
+
+Exit codes of `ask`: 0 a reply came; 3 none came within the wait; 2 the message could not be sent.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from typing import Any, Callable
+
+STATE = Path(os.environ.get("WX_FEISHU_STATE") or "/wangxuanxu/.local/state/wx-feishu")
+POLL_EVERY = 8.0
+WAIT_LARK = 60
+DEFAULT_CONFIG_DIR = "/wangxuanxu/.local/state/hmz-feishu-personal/cli"
+
+REPLY_CAME, NO_REPLY, NOT_SENT, MISUSED = 0, 3, 2, 2
+
+#: What the person is told the moment their reply is read, so that they know it was.
+ACK = "已收到你的回复，agent 接着处理。"
+
+#: The clock and the wait, named so that a test can give both its own.
+_now, _pause = time.monotonic, time.sleep
+
+
+def lark(argv: list[str], config_dir: str) -> dict[str, Any]:
+    """One lark-cli call as the configured account; what it answered, or {} where it failed."""
+    env = [f"LARKSUITE_CLI_CONFIG_DIR={config_dir}"] if config_dir else []
+    try:
+        done = subprocess.run(
+            ["env", *env, "lark-cli", *argv, "--format", "json"],
+            capture_output=True, text=True, timeout=WAIT_LARK, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    try:
+        said = json.loads(done.stdout)
+    except ValueError:
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+class Channel:
+    """The chat, the account that writes in it, and what was asked in it."""
+
+    def __init__(self, call: Callable[[list[str], str], dict[str, Any]] = lark, state: Path | None = None) -> None:
+        self.call, self.state = call, state or STATE
+        self.config: dict[str, Any] = {}
+        self.chat = ""
+        self.config_dir = ""
+        self.who = "bot"
+
+    def load(self, chat: str = "", config_dir: str = "") -> bool:
+        """The chat and account: as given, else as kept, else none."""
+        self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            self.config = json.loads((self.state / "config.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.config = {}
+        self.chat = chat or os.environ.get("WX_FEISHU_CHAT") or str(self.config.get("chat_id") or "")
+        self.config_dir = (config_dir or os.environ.get("WX_FEISHU_CONFIG_DIR")
+                           or str(self.config.get("config_dir") or DEFAULT_CONFIG_DIR))
+        self.who = str(self.config.get("as") or "bot")
+        return bool(self.chat)
+
+    def ask(self, argv: list[str]) -> dict[str, Any]:
+        return self.call(argv, self.config_dir)
+
+    # -- keeping
+
+    def asks(self) -> list[dict[str, Any]]:
+        try:
+            lines = (self.state / "asks.jsonl").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        kept = []
+        for line in lines:
+            try:
+                one = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(one, dict) and one.get("id"):
+                kept.append(one)
+        return kept
+
+    def keep(self, ask: dict[str, Any]) -> None:
+        """Rewrites the ledger with this ask as it now stands: one ask, one line, by its id."""
+        held = [one for one in self.asks() if one["id"] != ask["id"]]
+        held.append(ask)
+        held.sort(key=lambda one: int(one.get("position") or 0))
+        self._write(self.state / "asks.jsonl", "".join(json.dumps(one, ensure_ascii=False) + "\n" for one in held))
+
+    def sent_since(self, began: float) -> bool:
+        """Whether anything was sent from this account since `began` (seconds): the agent told already."""
+        try:
+            lines = (self.state / "sent.jsonl").read_text(encoding="utf-8").splitlines()[-200:]
+        except OSError:
+            return False
+        for line in lines:
+            try:
+                one = json.loads(line)
+            except ValueError:
+                continue
+            if float(one.get("at") or 0) >= began:
+                return True
+        return False
+
+    def answered_since(self, began: float) -> bool:
+        """Whether a reply was read just before `began`: the turn that began then is doing what was asked."""
+        for ask in self.asks():
+            for one in ask.get("answers", []):
+                try:
+                    at = dt.datetime.strptime(str(one.get("at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+                except (TypeError, ValueError):
+                    continue
+                if at >= began - 120:
+                    return True
+        return False
+
+    def seen(self, name: str) -> set[str]:
+        try:
+            said = json.loads((self.state / f"{name}-seen.json").read_text(encoding="utf-8"))
+            return set(said) if isinstance(said, list) else set()
+        except (OSError, ValueError):
+            return set()
+
+    def mark(self, name: str, ident: str) -> None:
+        self._write(self.state / f"{name}-seen.json", json.dumps(sorted(self.seen(name) | {ident}), ensure_ascii=False))
+
+    @staticmethod
+    def _write(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+
+    # -- sending and reading
+
+    def send(self, text: str) -> dict[str, Any]:
+        """Sends one message; the id and time lark-cli gives it, or {} where it was not sent."""
+        said = self.ask(["im", "+messages-send", "--as", self.who, "--chat-id", self.chat, "--markdown", text])
+        if not (said.get("ok") and isinstance(said.get("data"), dict)):
+            return {}
+        with open(self.state / "sent.jsonl", "a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"at": time.time(), "id": said["data"].get("message_id")}) + "\n")
+        return said
+
+    def reply_in_thread(self, root: str, text: str) -> bool:
+        said = self.ask(["im", "+messages-reply", "--as", self.who, "--message-id", root, "--text", text])
+        return bool(said.get("ok"))
+
+    def timeline(self) -> list[dict[str, Any]]:
+        """The chat's messages, oldest first, with what each ask's thread holds."""
+        said = self.ask(["im", "+chat-messages-list", "--as", self.who, "--chat-id", self.chat,
+                         "--order", "asc", "--page-size", "50", "--no-reactions"])
+        held = said.get("data") if said.get("ok") else None
+        return [one for one in (held or {}).get("messages", []) if isinstance(one, dict)] if isinstance(held, dict) else []
+
+    def position_of(self, ident: str, messages: list[dict[str, Any]] | None = None) -> tuple[int, str]:
+        """Where a message stands in the chat, and the thread under it where there is one."""
+        for one in (messages if messages is not None else self.timeline()):
+            if one.get("message_id") == ident:
+                return int(one.get("message_position") or 0), str(one.get("thread_id") or "")
+        return 0, ""
+
+    def refresh(self, ask: dict[str, Any], messages: list[dict[str, Any]]) -> None:
+        """Where the ask now stands: a thread opens under a message with its first reply."""
+        for one in messages:
+            if one.get("message_id") == ask["id"]:
+                ask["thread"] = str(one.get("thread_id") or ask.get("thread") or "")
+                ask["position"] = int(one.get("message_position") or ask.get("position") or 0)
+
+    def take(self, ask: dict[str, Any], found: dict[str, Any], messages: list[dict[str, Any]], ack: bool) -> None:
+        """Keeps one reply as read, and tells the person it was: in the thread where there is one."""
+        self.refresh(ask, messages)
+        ask.setdefault("answers", []).append({"id": found["id"], "text": found["text"], "at": stamp(), "where": found["where"]})
+        ask["answered"] = ask["answers"][-1]["at"]
+        self.keep(ask)
+        if ack:
+            self.acknowledge(ask)
+
+    def acknowledge(self, ask: dict[str, Any]) -> None:
+        if ask.get("thread"):
+            self.reply_in_thread(ask["id"], ACK)
+        else:
+            self.send(ACK)
+
+    def answers(self, ask: dict[str, Any], messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """What the person said to one ask that has not been read: in its thread, or after it in the chat."""
+        mine = int(ask.get("position") or 0)
+        read: set[str] = {str(one.get("id")) for one in ask.get("answers", [])}
+        later = [int(one.get("position") or 0) for one in self.asks() if int(one.get("position") or 0) > mine]
+        found: list[dict[str, Any]] = []
+        for one in messages:
+            if one.get("message_id") != ask.get("id"):
+                continue
+            for said in one.get("thread_replies") or []:
+                if self._is_person(said) and said.get("message_id") not in read:
+                    found.append({"id": said.get("message_id"), "text": self._text(said), "where": "thread"})
+        for one in messages:
+            at = int(one.get("message_position") or 0)
+            if not self._is_person(one) or at <= mine or one.get("message_id") in read:
+                continue
+            if later and at > min(later):
+                continue
+            found.append({"id": one.get("message_id"), "text": self._text(one), "where": "chat"})
+        return found
+
+    @staticmethod
+    def _is_person(one: dict[str, Any]) -> bool:
+        return (one.get("sender") or {}).get("sender_type") == "user" and one.get("msg_type") != "system"
+
+    @staticmethod
+    def _text(one: dict[str, Any]) -> str:
+        said = str(one.get("content") or "").strip()
+        return said
+
+    def free_words(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """What the person typed that answers no ask at all."""
+        asked = [int(one.get("position") or 0) for one in self.asks()]
+        seen = self.seen("inbox")
+        return [
+            {"id": one.get("message_id"), "text": self._text(one), "at": one.get("create_time")}
+            for one in messages
+            if self._is_person(one) and one.get("message_id") not in seen
+            and not (asked and int(one.get("message_position") or 0) > max(asked))
+        ]
+
+
+# -- what a session's end hands over
+
+#: A session that a framework runs (hmz's builder, regulator, ...) carries these; a person's own
+#: terminal session does not. The end-of-turn hook leaves framework-run sessions alone: their
+#: loops have notices of their own.
+FRAMEWORK = ("HUMANIZE_HOME", "HUMANIZE_PERSONALIZED")
+
+
+def watched() -> bool:
+    """Whether somebody has the terminal session the agent runs in open, by tmux's own count."""
+    pane, socket = os.environ.get("TMUX_PANE", ""), (os.environ.get("TMUX") or "").split(",")[0]
+    if not pane or not socket:
+        return False
+    try:
+        said = subprocess.run(["tmux", "-S", socket, "display", "-p", "-t", pane, "#{session_attached}"],
+                              capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return said.returncode == 0 and said.stdout.strip() not in ("", "0")
+
+
+def given_by_host() -> dict[str, Any]:
+    try:
+        said = json.load(sys.stdin)
+    except ValueError:
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+def done_message(said: str, turn: str, spent: float | None, tag: str, model: str) -> str:
+    lines = [f"**【会话任务已完成】{turn or '（这一轮没有标题）'}**", "", f"项目：{tag}。"]
+    if spent is not None:
+        lines += [f"这一轮用了 {spent / 60:.0f} 分钟。"]
+    if model:
+        lines += [f"干活的模型：{model}。"]
+    lines += ["", said.strip() or "（这一轮没有留下文字）", "",
+              "—— 有话要交代：在这条消息下回复。接下来的 30 分钟里，agent 收到就接着做；过了就在终端里说。"]
+    return "\n".join(lines)
+
+
+def do_done(channel: Channel, args: argparse.Namespace) -> int:
+    """What runs when an agent ends its turn: tell the person, then listen for an answer for a while.
+
+    It is a hook: it reads what the agent host hands it, and says through its exit code whether
+    the host should wake the agent -- 2 where the person answered, 0 otherwise. A hook that
+    cannot do its work leaves the session alone rather than troubling it.
+    """
+    given = given_by_host()
+    if not given:
+        return 0
+    if os.environ.get("WX_FEISHU_HOOKS") == "0" or any(os.environ.get(one) for one in FRAMEWORK):
+        return 0
+    if not channel.load(args.chat, args.config_dir) or not channel.state.joinpath("config.json").is_file():
+        return 0
+    info = given.get("parent_business_info") or {}
+    began = int(info.get("begin_at") or 0) / 1000
+    spent = (time.time() - began) if began else None
+    said = str(given.get("last_assistant_message") or "")
+    turn = str(info.get("name") or "")
+    tag = where_from(args.from_) if args.from_ else Path(str(given.get("cwd") or os.getcwd())).name
+    answering = bool(began) and channel.answered_since(began)
+    if not args.always and not answering:
+        if began and channel.sent_since(began):
+            return 0
+        if spent is not None and spent < args.min_turn:
+            return 0
+        if watched():
+            return 0
+    sent = channel.send(done_message(said, turn, spent, tag, str(given.get("model") or "")))
+    if not sent:
+        print("wx-feishu: 完成通知没有发出去。", file=sys.stderr)
+        return 0
+    ident = str(sent["data"].get("message_id"))
+    messages = channel.timeline()
+    position, thread = channel.position_of(ident, messages)
+    ask = {"id": ident, "position": position, "thread": thread, "at": stamp(), "from": tag, "kind": "done",
+           "question": turn or heading(said), "choices": [], "answers": []}
+    channel.keep(ask)
+    if args.listen <= 0:
+        return 0
+    came = wait_for(channel, ask, args.listen, args.no_ack, args.every, quiet=True)
+    if came == REPLY_CAME:
+        answer = ask["answers"][-1]["text"]
+        print(f"用户在飞书里回复了你刚完成的会话（回复的开头：「{answer[:120]}」）。执行 wx-feishu last 读取回复全文，然后照它的意思继续。",
+              file=sys.stderr)
+        return 2
+    return 0
+
+
+def do_context(channel: Channel, args: argparse.Namespace) -> int:
+    """What runs when a person types a prompt: what they said in Feishu since, if anything, joins it."""
+    if os.environ.get("WX_FEISHU_HOOKS") == "0" or any(os.environ.get(one) for one in FRAMEWORK):
+        return 0
+    if not channel.state.joinpath("config.json").is_file() or not channel.load(args.chat, args.config_dir):
+        return 0
+    messages = channel.timeline()
+    held: list[str] = []
+    for ask in channel.asks():
+        for answer in channel.answers(ask, messages):
+            channel.take(ask, answer, messages, ack=True)
+            held.append(f"对「{heading(ask['question'])}」的回复：{answer['text']}")
+    for word in channel.free_words(messages):
+        channel.mark("inbox", str(word["id"]))
+        held.append(f"留言：{word['text']}")
+    if held:
+        said = "用户在飞书里说过这些话，还没有处理：\n" + "\n".join(f"- {one}" for one in held)
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": said}},
+                         ensure_ascii=False))
+    return 0
+
+
+# -- the messages
+
+
+def where_from(tag: str) -> str:
+    return tag or os.environ.get("WX_FEISHU_FROM") or Path.cwd().name
+
+
+def heading(text: str) -> str:
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip().lstrip("#* ")[:60]
+    return ""
+
+
+def ask_message(question: str, choices: list[str], tag: str) -> str:
+    said = [f"**【需要你回复】{heading(question)}**", "", question.strip(), ""]
+    if choices:
+        said += ["可选的答复（直接回复数字，或者写你的意思）："]
+        said += [f"{at}. {one.strip()}" for at, one in enumerate(choices, 1)]
+        said += [""]
+    said += [f"—— 来自：{tag}。在这条消息下回复，或者直接在群里回复。"]
+    return "\n".join(said)
+
+
+def told_message(text: str, tag: str) -> str:
+    return f"{text.strip()}\n\n—— 来自：{tag}"
+
+
+def matched(reply: str, choices: list[str]) -> str:
+    """The choice a reply names, where it names one: by its number, or by its first words."""
+    said = reply.strip()
+    if not choices:
+        return ""
+    number = re.match(r"^\s*([0-9]{1,2})\s*[.、:：)）]?\s*$", said)
+    if number and 1 <= int(number.group(1)) <= len(choices):
+        return choices[int(number.group(1)) - 1]
+    for one in choices:
+        if said and (one.strip().startswith(said) or said.startswith(one.strip()[:6])):
+            return one
+    return ""
+
+
+def read_text(given: str, file: str | None) -> str:
+    if file:
+        return Path(file).read_text(encoding="utf-8")
+    return given if given is not None else sys.stdin.read()
+
+
+def how_long(word: str) -> float:
+    """`90`, `90s`, `15m`, `2h` as seconds."""
+    found = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([smh]?)\s*", word or "")
+    if not found:
+        raise SystemExit("wx-feishu: --wait 要写成秒数，或带 s、m、h，例如 600、15m、2h")
+    return float(found.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[found.group(2)]
+
+
+def stamp() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# -- the commands
+
+
+def do_setup(channel: Channel, args: argparse.Namespace) -> int:
+    channel.load()
+    kept = {"chat_id": args.chat or channel.chat, "config_dir": args.config_dir or channel.config_dir, "as": args.as_ or channel.who}
+    if not kept["chat_id"]:
+        print("wx-feishu: 没有群。用 --chat 给出群的 id（oc_ 开头）。", file=sys.stderr)
+        return MISUSED
+    channel._write(channel.state / "config.json", json.dumps(kept, ensure_ascii=False, indent=2) + "\n")
+    print(f"已记下：群 {kept['chat_id']}，发送身份 {kept['as']}，配置目录 {kept['config_dir']}")
+    return 0
+
+
+def do_tell(channel: Channel, args: argparse.Namespace) -> int:
+    if not channel.load(args.chat, args.config_dir):
+        print("wx-feishu: 还没有设置群。先执行 wx-feishu setup --chat <群的 id>。", file=sys.stderr)
+        return MISUSED
+    sent = channel.send(told_message(read_text(args.text, args.file), where_from(args.from_)))
+    if not sent:
+        print("wx-feishu: 消息没有发出去。", file=sys.stderr)
+        return NOT_SENT
+    print(str(sent["data"].get("message_id") or ""))
+    return 0
+
+
+def do_ask(channel: Channel, args: argparse.Namespace) -> int:
+    if not channel.load(args.chat, args.config_dir):
+        print("wx-feishu: 还没有设置群。先执行 wx-feishu setup --chat <群的 id>。", file=sys.stderr)
+        return MISUSED
+    question = read_text(args.text, args.file)
+    if not question.strip():
+        print("wx-feishu: 问题不能是空的。", file=sys.stderr)
+        return MISUSED
+    choices = [one for one in (args.choices or "").split("|") if one.strip()]
+    sent = channel.send(ask_message(question, choices, where_from(args.from_)))
+    if not sent:
+        print("wx-feishu: 消息没有发出去。", file=sys.stderr)
+        return NOT_SENT
+    ident = str(sent["data"].get("message_id"))
+    messages = channel.timeline()
+    position, thread = channel.position_of(ident, messages)
+    ask = {"id": ident, "position": position, "thread": thread, "at": stamp(), "from": where_from(args.from_),
+           "question": question.strip(), "choices": choices, "answers": []}
+    channel.keep(ask)
+    if args.no_wait:
+        print(ident)
+        return 0
+    return wait_for(channel, ask, how_long(args.wait), args.no_ack, args.every)
+
+
+def wait_for(
+    channel: Channel, ask: dict[str, Any], seconds: float, no_ack: bool, every: float, *, quiet: bool = False
+) -> int:
+    """Waits for the person's reply to one ask; prints it; says through the exit code how it went."""
+    began = _now()
+    while True:
+        messages = channel.timeline()
+        found = channel.answers(ask, messages)
+        if found:
+            answer = found[0]
+            channel.take(ask, answer, messages, ack=not no_ack)
+            if not quiet:
+                print(answer["text"])
+                choice = matched(answer["text"], ask.get("choices") or [])
+                if choice:
+                    print(f"（对应选项：{choice}）")
+            return REPLY_CAME
+        if _now() - began >= seconds:
+            ask["gave_up"] = stamp()
+            channel.keep(ask)
+            if not quiet:
+                print(f"wx-feishu: 等了 {seconds / 60:.0f} 分钟，没有等到回复。问题还留着，用 wx-feishu check 再查。", file=sys.stderr)
+            return NO_REPLY
+        _pause(max(every, 1.0))
+
+
+def do_check(channel: Channel, args: argparse.Namespace) -> int:
+    if not channel.load(args.chat, args.config_dir):
+        print("wx-feishu: 还没有设置群。", file=sys.stderr)
+        return MISUSED
+    messages = channel.timeline()
+    came = 0
+    for ask in channel.asks():
+        for answer in channel.answers(ask, messages):
+            came += 1
+            channel.take(ask, answer, messages, ack=True)
+            choice = matched(answer["text"], ask.get("choices") or [])
+            print(f"[回复] 对「{heading(ask['question'])}」的回复：{answer['text']}" + (f"（对应选项：{choice}）" if choice else ""))
+    for word in channel.free_words(messages):
+        came += 1
+        channel.mark("inbox", str(word["id"]))
+        print(f"[留言] {word['text']}")
+    if not came:
+        print("没有新的回复或留言。")
+    return 0
+
+
+def do_inbox(channel: Channel, args: argparse.Namespace) -> int:
+    if not channel.load(args.chat, args.config_dir):
+        print("wx-feishu: 还没有设置群。", file=sys.stderr)
+        return MISUSED
+    words = channel.free_words(channel.timeline())
+    for word in words:
+        channel.mark("inbox", str(word["id"]))
+        print(f"[留言] {word['text']}")
+    if not words:
+        print("没有新的留言。")
+    return 0
+
+
+def do_last(channel: Channel, args: argparse.Namespace) -> int:
+    """The replies read most recently, whole: what an agent woken by one runs to read it."""
+    channel.load(args.chat, args.config_dir)
+    held = sorted(
+        (dict(answer, question=ask["question"], tag=ask.get("from") or "") for ask in channel.asks() for answer in ask.get("answers", [])),
+        key=lambda one: str(one.get("at") or ""), reverse=True,
+    )[: max(args.n, 1)]
+    for one in held:
+        print(f"[回复] {one.get('at')} 对「{heading(one['question'])}」的回复：{one['text']}")
+    if not held:
+        print("还没有读到过回复。")
+    return 0
+
+
+def do_pending(channel: Channel, args: argparse.Namespace) -> int:
+    channel.load(args.chat, args.config_dir)
+    open_ = [one for one in channel.asks() if not one.get("answers")]
+    for one in open_:
+        print(f"{one['at']}  {heading(one['question'])}  （来自 {one.get('from') or '?'}）")
+    if not open_:
+        print("没有等着回复的问题。")
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--chat", default="", help="群的 id（oc_ 开头）；不写用 setup 记下的")
+    common.add_argument("--config-dir", default="", help="lark-cli 的配置目录；不写用 setup 记下的")
+    said = argparse.ArgumentParser(prog="wx-feishu", description=__doc__.splitlines()[0])
+    one = said.add_subparsers(dest="command", required=True)
+
+    def with_text(what: argparse.ArgumentParser) -> None:
+        what.add_argument("text", nargs="?", default=None, help="消息正文（Markdown）；不给就读 --file 或标准输入")
+        what.add_argument("--file", default=None, help="正文所在的文件")
+        what.add_argument("--from", dest="from_", default="", help="是谁在说，例如项目名或会话名；不写用当前目录名")
+
+    keep = one.add_parser("setup", parents=[common], help="记下群、发送身份和配置目录（--chat、--config-dir 写在子命令之后）")
+    keep.add_argument("--as", dest="as_", default="", help="user 或 bot")
+    keep.set_defaults(do=do_setup)
+
+    tell = one.add_parser("tell", parents=[common], help="发一条消息，不等回复")
+    with_text(tell)
+    tell.set_defaults(do=do_tell)
+
+    ask = one.add_parser("ask", parents=[common], help="发一个问题，等对方在飞书里回复")
+    with_text(ask)
+    ask.add_argument("--choices", default="", help="可选项，用竖线分开，例如 \"继续|停下|改成乙\"")
+    ask.add_argument("--wait", default="2h", help="最多等多久：600、15m、2h")
+    ask.add_argument("--every", type=float, default=POLL_EVERY, help="每隔多少秒看一次")
+    ask.add_argument("--no-wait", action="store_true", help="只发不等；之后用 check 查")
+    ask.add_argument("--no-ack", action="store_true", help="收到回复后不在话题里回一句“已收到”")
+    ask.set_defaults(do=do_ask)
+
+    one.add_parser("check", parents=[common], help="查有没有新的回复或留言，不等待").set_defaults(do=do_check)
+    done = one.add_parser("done", parents=[common], help="会话结束钩子：发出这一轮的结果，再听一会儿回复")
+    done.add_argument("--from", dest="from_", default="", help="是哪个项目在说；不写用会话所在目录的名字")
+    done.add_argument("--listen", type=float, default=1800.0, help="结束后再听多少秒的回复；0 为不听")
+    done.add_argument("--min-turn", type=float, default=120.0, help="这一轮不足这么多秒的不通知（随口一问）")
+    done.add_argument("--always", action="store_true", help="不管是否已通知过、是否有人看着终端，都发")
+    done.add_argument("--no-ack", action="store_true")
+    done.add_argument("--every", type=float, default=POLL_EVERY)
+    done.set_defaults(do=do_done)
+    one.add_parser("context", parents=[common], help="用户提交提示时的钩子：把飞书里没处理过的话带进来").set_defaults(do=do_context)
+    one.add_parser("inbox", parents=[common], help="查对方主动发来的留言，不等待").set_defaults(do=do_inbox)
+    one.add_parser("pending", parents=[common], help="列出还没回复的问题").set_defaults(do=do_pending)
+    last = one.add_parser("last", parents=[common], help="最近读到的回复全文（被唤醒时先执行它）")
+    last.add_argument("--n", type=int, default=1, help="看最近几条")
+    last.set_defaults(do=do_last)
+    return said
+
+
+def main(argv: list[str] | None = None, channel: Channel | None = None) -> int:
+    args = parser().parse_args(argv)
+    return args.do(channel or Channel(), args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
