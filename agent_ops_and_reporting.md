@@ -210,6 +210,27 @@ tmux，并向 Codex 子进程注入项目根。它不修改 `/root` 配置、不
 - 报告发布会把已有目录收紧为 0700，适用于当前单用户个人根；未来多读取者须先
   重审权限。陌生日期目录文件保守保留，报告补生成不承担目录自愈。
 
+### 6.3 模型账号并发与限流时换账号（2026-12-08，用户决定）
+
+适用于 hmz 任务（契约里的 `agents:`，或 `hmz24 start` 的 `--agent 角色=模型`），也适用于自己开的并行子智能体。
+
+- **一个模型账号同时带的长在线角色尽量不超过 3 个**（建议，不是强制）。模型账号按 GLM、Kimi、Codex 各算一个。长在线角色指 builder 这种一次处理很久的角色，manager 也算；reviewer、regulator、auditor 这种问一句答一句的不算。同一个账号同时带得太多会被限流，限流时这个账号上的所有任务一起失败（12-08 六路并行子智能体都走 GLM，就是这样失败的）。
+- **开任务前先看负载**：`hmsup load` 列出每个账号上正在运行的任务带了多少个 builder 和 manager，以及现在最空的账号；加 `--json` 给程序读。它只统计 hmsup 管的任务；自己在会话或 tmux 里开的 agent 不在其中，要自己另算。
+- **manager 任务的 builder 数**等于它同时跑的子任务数（`--max-parallel`，默认 3）。manager 和 builder 在同一个账号、用默认值时，已经是 3 个 builder 加 1 个 manager；要压到 3 以内，把 manager 换到另一个账号，或把 `--max-parallel` 设成 2。
+- **被限流时自主换账号**：报错里有 429、rate limit、too many requests 之类，就不要在同一个账号上反复重试，把该角色换到另一个账号的模型再跑，并在汇报里说明换过。自己开的并行子智能体同理，例如 `-m kimi-code/k3.1-pro`，或改用 `codex exec`。
+- **各角色在三个账号上的写法**（`configured` 指 QoderCN 命令行的默认模型，现在是 `zhipu/glm5.4-cp`）：
+
+  | 角色 | GLM | Codex | Kimi |
+  |---|---|---|---|
+  | builder | `qodercn-build/configured` | `codex/gpt-6.2-sol:medium` | `kimi/kimi-code/k3.1-pro:high`（只在 12-05 的迁移验收里用过） |
+  | manager | `qodercn-consult/configured` | `codex/gpt-6.2-sol:medium` | 未实测 |
+  | reviewer | `qodercn-review/configured` | `codex/gpt-6.1-sol:low` | 未实测 |
+  | regulator、auditor | `qodercn-review/configured`、`qodercn-research/configured` | 未实测 | `kimi-native-acp/k3.1-pro` |
+
+  “未实测”的格子不是不能用，是这几天没有在真实 hmz 任务里跑过；用之前先小跑一次。
+- hmz 自己不会自动换账号：任务因限流失败后，是 agent 按这一条改角色模型再启动。让 hmz 在限流时自己换账号重跑，是一个尚未做的后续项。
+- **待镜像保存/生产备份**：`/root/.qoder-cn/AGENTS.md` 与 `/root/.codex/AGENTS.md` 里新增的这一节在 `/root`，开发机重建后可能丢失。
+
 ### 2026-10-08：原生 RLCR 中文长提示参数限制修复
 
 - RoboAtom 论文接手循环实现验收已通过并进入文稿审查，调用在启动前返回 126 / Argument list too long。失败 effective prompt 为 96,950 字符、171,596 字节；C.UTF-8 下旧 `${#QODER_DIRECT_PROMPT}` 按字符计数，漏过 102,400 阈值。
