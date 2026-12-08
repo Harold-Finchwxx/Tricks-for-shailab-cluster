@@ -302,7 +302,9 @@ def told_already(channel: "Channel", question: str, said: str) -> bool:
     return False
 
 
-def done_message(said: str, turn: str, spent: float | None, tag: str, model: str, *, carries: bool = True) -> str:
+def done_message(
+    said: str, turn: str, spent: float | None, tag: str, model: str, *, carries: bool = True, direct: bool = False
+) -> str:
     lines = [f"**【会话任务已完成】{turn or '（这一轮没有标题）'}**", "", f"项目：{tag}。"]
     if spent is not None:
         lines += [f"这一轮用了 {spent / 60:.0f} 分钟。"]
@@ -311,6 +313,9 @@ def done_message(said: str, turn: str, spent: float | None, tag: str, model: str
     lines += ["", said.strip() or "（这一轮没有留下文字）", ""]
     if carries:
         lines += ["—— 有话要交代：在这条消息下回复。接下来的 30 分钟里，agent 收到就接着做；过了就在终端里说。"]
+    elif direct:
+        lines += ["—— 有话要交代：在这条消息下回复。接下来的 30 分钟里，如果 Codex 正在 tmux 里空闲地等输入，"
+                  "回复会直接送进它的终端；它正忙或窗格检查不通过时，回复只会排队，不会唤醒终端。"]
     else:
         lines += ["—— 有话要交代：可以在这条消息下回复，回复会记下来并排进这个会话，它下次恢复时才看得到；"
                   "要它马上接着做，请回到终端。"]
@@ -364,6 +369,205 @@ def watched() -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return said.returncode == 0 and said.stdout.strip() not in ("", "0")
+
+
+def tmux_call(socket: str, argv: list[str], text: str | None = None) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(["tmux", "-S", socket, *argv], input=text, capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def tmux_origin() -> dict[str, Any]:
+    """The exact pane this process runs in; outside tmux there is no place to carry a reply to."""
+    socket = (os.environ.get("TMUX") or "").split(",", 1)[0]
+    pane = os.environ.get("TMUX_PANE", "")
+    if not os.path.isabs(socket) or not re.fullmatch(r"%[0-9]+", pane):
+        return {}
+    shown = tmux_call(socket, ["display-message", "-p", "-t", pane, "#{pane_id}\t#{pane_pid}"])
+    if shown is None or shown.returncode != 0:
+        return {}
+    fields = shown.stdout.strip().split("\t")
+    if len(fields) != 2 or fields[0] != pane:
+        return {}
+    try:
+        pid = int(fields[1])
+    except ValueError:
+        return {}
+    return {"socket": socket, "pane": pane, "pane_pid": pid} if pid > 0 else {}
+
+
+def foreground_codex(tty: str) -> bool:
+    """This installation shows Codex as `node`; its foreground process group must really contain Codex."""
+    try:
+        shown = subprocess.run(["ps", "-t", tty, "-o", "pid=,stat=,args="],
+                               capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if shown.returncode != 0:
+        return False
+    for line in shown.stdout.splitlines():
+        fields = line.strip().split(None, 2)
+        if len(fields) != 3 or "+" not in fields[1]:
+            continue
+        argv = fields[2].split()
+        if not argv:
+            continue
+        program = Path(argv[0]).name
+        if program == "codex" or (program == "node" and len(argv) > 1 and Path(argv[1]).name == "codex"):
+            return True
+    return False
+
+
+def codex_pane(origin: dict[str, Any]) -> tuple[dict[str, str] | None, str]:
+    """A recorded pane is reusable only while it is the same live pane, with Codex in the foreground."""
+    socket, pane = origin.get("socket"), origin.get("pane")
+    try:
+        pid = int(origin.get("pane_pid"))
+    except (TypeError, ValueError):
+        return None, "invalid recording"
+    if not isinstance(socket, str) or not os.path.isabs(socket) or not isinstance(pane, str) \
+            or not re.fullmatch(r"%[0-9]+", pane) or pid <= 0:
+        return None, "invalid recording"
+    fmt = "#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_in_mode}\t#{alternate_on}\t#{pane_dead}\t#{pane_tty}"
+    shown = tmux_call(socket, ["display-message", "-p", "-t", pane, fmt])
+    if shown is None or shown.returncode != 0:
+        return None, "pane not found"
+    fields = shown.stdout.strip().split("\t")
+    if len(fields) != 7:
+        return None, "pane not found"
+    if fields[0] != pane or fields[1] != str(pid):
+        return None, "pane changed"
+    command, mode, alternate, dead, tty = fields[2:]
+    if dead != "0":
+        return None, "pane is dead"
+    if command == "node":
+        if not foreground_codex(tty):
+            return None, "foreground is not codex"
+    elif command != "codex":
+        return None, "foreground is not codex"
+    return {"socket": socket, "pane": pane, "mode": mode, "alternate": alternate}, ""
+
+
+def codex_pane_idle(socket: str, pane: str) -> bool:
+    """Codex shows the same composer while busy; the interrupt line and an empty-composer prompt distinguish them."""
+    shown = tmux_call(socket, ["capture-pane", "-p", "-t", pane])
+    if shown is None or shown.returncode != 0:
+        return False
+    screen = shown.stdout
+    return "esc to interrupt" not in screen and "› Ask Codex to do anything" in screen and "? for shortcuts" in screen
+
+
+def without_terminal_controls(text: str) -> str:
+    """Plain text only: no ANSI sequences or control characters other than a line break."""
+    held: list[str] = []
+    at = 0
+    while at < len(text):
+        char = text[at]
+        if char == "\n":
+            held.append(char)
+            at += 1
+            continue
+        if char == "\x1b":
+            if at + 1 >= len(text):
+                break
+            kind = text[at + 1]
+            at += 2
+            if kind == "[":
+                while at < len(text):
+                    final = text[at]
+                    at += 1
+                    if "@" <= final <= "~":
+                        break
+            elif kind in "]PX^_":
+                while at < len(text):
+                    if text[at] == "\a":
+                        at += 1
+                        break
+                    if text[at] == "\x9c":
+                        at += 1
+                        break
+                    if text[at] == "\x1b" and at + 1 < len(text) and text[at + 1] == "\\":
+                        at += 2
+                        break
+                    at += 1
+            continue
+        if char == "\x9b":
+            at += 1
+            while at < len(text):
+                final = text[at]
+                at += 1
+                if "@" <= final <= "~":
+                    break
+            continue
+        if char in "\x90\x9d\x98\x9e\x9f":
+            at += 1
+            while at < len(text):
+                if text[at] in "\a\x9c":
+                    at += 1
+                    break
+                if text[at] == "\x1b" and at + 1 < len(text) and text[at + 1] == "\\":
+                    at += 2
+                    break
+                at += 1
+            continue
+        if ord(char) >= 32 and not 127 <= ord(char) <= 159:
+            held.append(char)
+        at += 1
+    return "".join(held)
+
+
+def deliver_codex_tmux(ask: dict[str, Any], text: str) -> tuple[bool, str]:
+    """Paste one reply into the very Codex pane this notice came from, or change nothing and say why."""
+    origin = ask.get("tmux")
+    if not isinstance(origin, dict):
+        return False, "no pane recorded"
+    pane, why = codex_pane(origin)
+    if pane is None:
+        return False, why
+    if pane["mode"] != "0":
+        return False, "pane is in a mode"
+    if pane["alternate"] != "1":
+        return False, "codex screen is not active"
+    if not codex_pane_idle(pane["socket"], pane["pane"]):
+        return False, "codex is busy or its composer is not empty"
+    clean = without_terminal_controls(text).strip()
+    if not clean:
+        return False, "reply has no plain text"
+    buffer = f"wx-feishu-{os.getpid()}"
+    socket, target = pane["socket"], pane["pane"]
+    try:
+        loaded = tmux_call(socket, ["load-buffer", "-b", buffer, "-"], clean)
+        if loaded is None or loaded.returncode != 0:
+            return False, "load buffer failed"
+        pasted = tmux_call(socket, ["paste-buffer", "-p", "-b", buffer, "-t", target])
+        if pasted is None or pasted.returncode != 0:
+            return False, "paste failed"
+        entered = tmux_call(socket, ["send-keys", "-t", target, "Enter"])
+        if entered is None or entered.returncode != 0:
+            return False, "enter failed"
+    finally:
+        tmux_call(socket, ["delete-buffer", "-b", buffer])
+    return True, ""
+
+
+def codex_daemon_running() -> bool:
+    """A read-only probe: unlike queue --resume, this never starts or changes the daemon."""
+    try:
+        shown = subprocess.run(["codex", "app-server", "daemon", "version"],
+                               capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return shown.returncode == 0
+
+
+def codex_queue(thread: str, message: str) -> tuple[bool, str]:
+    try:
+        done = subprocess.run(["codex", "queue", "--thread", thread, "--message", message, "--resume"],
+                              capture_output=True, text=True, timeout=120, check=False)
+        return done.returncode == 0, (done.stdout + done.stderr).strip()[-300:]
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, f"{type(error).__name__}: {error}"[:300]
 
 
 def given_by_host() -> dict[str, Any]:
@@ -460,7 +664,8 @@ def do_codex(channel: Channel, args: argparse.Namespace) -> int:
     if codex_internal(asked, said) or told_already(channel, heading(asked[-1]) if asked else "", said):
         return 0
     turn = heading(asked[-1]) if asked else ""
-    sent = channel.send(done_message(said, turn, None, Path(where).name, "", carries=False), thread)
+    origin = tmux_origin()
+    sent = channel.send(done_message(said, turn, None, Path(where).name, "", carries=False, direct=bool(origin)), thread)
     if not sent:
         return 0
     ident = str(sent["data"].get("message_id"))
@@ -469,6 +674,8 @@ def do_codex(channel: Channel, args: argparse.Namespace) -> int:
     ask = {"id": ident, "position": position, "thread": feishu_thread, "session": thread, "at": stamp(),
            "told_at": time.time(), "from": Path(where).name, "kind": "done",
            "question": turn or "（Codex 的一轮）", "said": said[:200], "choices": [], "answers": []}
+    if origin:
+        ask["tmux"] = origin
     channel.keep(ask)
     if args.listen > 0 and thread:
         subprocess.Popen(
@@ -490,21 +697,26 @@ def do_codex_listen(channel: Channel, args: argparse.Namespace) -> int:
     if wait_for(channel, ask, args.listen, args.no_ack, args.every, quiet=True) != REPLY_CAME:
         return 0
     answer = ask["answers"][-1]["text"]
-    try:
-        done = subprocess.run(
-            ["codex", "queue", "--thread", args.thread, "--message",
-             "用户在飞书里回复了你刚完成的会话，回复是：「" + answer + "」。照它的意思继续；做完用 wx-feishu tell 把结果发回去。",
-             "--resume"],
-            capture_output=True, text=True, timeout=120, check=False,
-        )
-        carried = done.returncode == 0
-        said = (done.stdout + done.stderr).strip()[-300:]
-    except (OSError, subprocess.SubprocessError) as error:
-        carried, said = False, f"{type(error).__name__}: {error}"[:300]
+    message = "用户在飞书里回复了你刚完成的会话，回复是：「" + answer + "」。照它的意思继续；做完用 wx-feishu tell 把结果发回去。"
+    daemon = codex_daemon_running()
+    refusal = ""
+    if not daemon:
+        carried, refusal = deliver_codex_tmux(ask, message)
+        if carried:
+            ask["carried"] = {"how": "tmux paste", "ok": True, "woke": True, "said": "", "at": stamp()}
+            channel.keep(ask)
+            return 0
+    carried, said = codex_queue(args.thread, message)
     ask["carried"] = {"how": "codex queue", "ok": carried, "said": said, "at": stamp()}
+    if refusal:
+        ask["carried"]["tmux_refusal"] = refusal
+    if not daemon:
+        ask["carried"]["woke"] = False
     channel.keep(ask)
     if not carried:
         channel.send(f"（你的回复已经读到，但没能送回 Codex 的那个会话：{said or "原因不明"}。请到终端里再说一次。）")
+    elif not daemon:
+        channel.send("（你的回复已经读到并排进 Codex 会话，但正在运行的终端没有被唤醒；请到终端里继续。）")
     return 0
 
 
@@ -719,6 +931,9 @@ def do_ask(channel: Channel, args: argparse.Namespace) -> int:
     position, thread = channel.position_of(ident, messages)
     ask = {"id": ident, "position": position, "thread": thread, "at": stamp(), "from": where_from(args.from_),
            "question": question.strip(), "choices": choices, "answers": []}
+    origin = tmux_origin()
+    if origin:
+        ask["tmux"] = origin
     channel.keep(ask)
     if args.no_wait:
         print(ident)

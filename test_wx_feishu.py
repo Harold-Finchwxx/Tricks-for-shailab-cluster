@@ -99,6 +99,9 @@ def rigged(tmp_path, monkeypatch):
     monkeypatch.setattr(wx, "where_from", lambda tag: tag or "demo")
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.delenv("WX_FEISHU_HOOKS", raising=False)
+    for name in wx.FRAMEWORK:
+        monkeypatch.delenv(name, raising=False)
     channel = wx.Channel(call=chat, state=tmp_path / "state")
     assert wx.main(["setup", "--chat", CHAT, "--config-dir", "/私人/lark"], channel) == 0
     return chat, clock, channel
@@ -367,9 +370,187 @@ def test_a_project_where_a_framework_runs_a_loop_is_that_framework_s_own(tmp_pat
     assert wx.framework_loop(str(tmp_path / "nowhere")) is False
 
 
+ORIGIN = {"socket": "/tmp/wx-test.sock", "pane": "%7", "pane_pid": 123}
+IDLE = "› Ask Codex to do anything\n  ? for shortcuts\n"
+
+
+class FakeTmux:
+    def __init__(self, **state):
+        self.state = dict(reported_pane="%7", reported_pid=123, command="node", mode="0", alternate="1",
+                          dead="0", tty="/dev/pts/77", screen=IDLE,
+                          ps="456 Sl+  node /opt/node/bin/codex\n457 Sl+  /opt/codex/bin/codex\n")
+        self.state.update(state)
+        self.calls: list[list[str]] = []
+        self.inputs: dict[str, str] = {}
+        self.fail: set[str] = set()
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append(list(argv))
+        if argv[0] == "ps":
+            return subprocess.CompletedProcess(argv, 1 if "ps" in self.fail else 0, self.state["ps"], "")
+        command = argv[3]
+        if command in self.fail:
+            return subprocess.CompletedProcess(argv, 1, "", "refused")
+        if command == "display-message":
+            if "session_attached" in argv[-1]:
+                return subprocess.CompletedProcess(argv, 0, "0\n", "")
+            if "pane_current_command" in argv[-1]:
+                out = "\t".join(str(self.state[one]) for one in
+                                ("reported_pane", "reported_pid", "command", "mode", "alternate", "dead", "tty"))
+            else:
+                out = f"{self.state['reported_pane']}\t{self.state['reported_pid']}"
+            return subprocess.CompletedProcess(argv, 0, out + "\n", "")
+        if command == "capture-pane":
+            return subprocess.CompletedProcess(argv, 0, self.state["screen"], "")
+        if command == "load-buffer":
+            self.inputs[argv[argv.index("-b") + 1]] = kwargs["input"]
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def commands(self, name: str) -> list[list[str]]:
+        return [argv for argv in self.calls if argv[0] == "tmux" and argv[3] == name]
+
+
 def codex_turn(cwd: str = "/work/login", thread: str = "th-1", asked: str = "把登录修好", said: str = "修好了。") -> str:
     return json.dumps({"type": "agent-turn-complete", "thread-id": thread, "turn-id": "t-1", "cwd": cwd,
                        "client": "codex_exec", "input-messages": [asked], "last-assistant-message": said}, ensure_ascii=False)
+
+
+def test_an_ask_records_its_exact_tmux_pane_and_outside_tmux_records_nothing(rigged, monkeypatch):
+    _, _, channel = rigged
+    tmux = FakeTmux()
+    monkeypatch.setattr(wx.subprocess, "run", tmux)
+    monkeypatch.setenv("TMUX", "/tmp/wx-test.sock,99,0")
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    assert wx.main(["ask", "在 tmux 里？", "--no-wait"], channel) == 0
+    assert channel.asks()[-1]["tmux"] == ORIGIN
+    monkeypatch.delenv("TMUX")
+    monkeypatch.delenv("TMUX_PANE")
+    assert wx.main(["ask", "不在 tmux 里？", "--no-wait"], channel) == 0
+    assert "tmux" not in channel.asks()[-1]
+
+
+def test_tmux_origin_refuses_query_errors_bad_fields_and_a_dead_process(monkeypatch):
+    monkeypatch.setenv("TMUX", "/tmp/wx-test.sock,99,0")
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    results = [None]
+    results += [subprocess.CompletedProcess([], code, out, "") for code, out in [
+        (1, ""), (0, "bad\n"), (0, "%8\t123\n"), (0, "%7\tbad\n"), (0, "%7\t0\n"),
+    ]]
+    for result in results:
+        monkeypatch.setattr(wx, "tmux_call", lambda *args, _result=result, **kwargs: _result)
+        assert wx.tmux_origin() == {}
+
+
+def test_tmux_and_foreground_process_operating_system_errors_are_refusals(monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("missing")
+
+    monkeypatch.setattr(wx.subprocess, "run", broken)
+    assert wx.tmux_call("/tmp/wx-test.sock", ["display-message"]) is None
+    assert wx.foreground_codex("/dev/pts/77") is False
+
+
+def test_codex_s_notice_records_the_asking_pane_for_this_very_reply(rigged, monkeypatch):
+    chat, _, channel = rigged
+    tmux = FakeTmux()
+    monkeypatch.setattr(wx.subprocess, "run", tmux)
+    monkeypatch.setattr(wx.subprocess, "Popen", lambda *args, **kwargs: None)
+    monkeypatch.setenv("TMUX", "/tmp/wx-test.sock,99,0")
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    assert wx.main(["codex", codex_turn(), "--listen", "0"], channel) == 0
+    assert channel.asks()[-1]["tmux"] == ORIGIN
+    assert "回复会直接送进它的终端" in notices(chat)[0]
+
+
+def test_a_reply_is_pasted_as_one_plain_multiline_message_and_the_buffer_is_removed(monkeypatch):
+    tmux = FakeTmux()
+    monkeypatch.setattr(wx.subprocess, "run", tmux)
+    text = "\x1b[31m第一行\x1b[0m\n第二行：Enter Up C-c 都只是文字\x00\x1b]0;标题\a"
+    assert wx.deliver_codex_tmux({"tmux": ORIGIN}, text) == (True, "")
+    clean = "第一行\n第二行：Enter Up C-c 都只是文字"
+    assert list(tmux.inputs.values()) == [clean]
+    pasted = tmux.commands("paste-buffer")[0]
+    assert pasted[pasted.index("-p") + 1] == "-b" and pasted[-1] == "%7"
+    entered = tmux.commands("send-keys")
+    assert len(entered) == 1 and entered[0][-2:] == ["%7", "Enter"]
+    assert all(clean not in argv for argv in entered), "reply text is never a send-keys argument"
+    assert len(tmux.commands("delete-buffer")) == 1
+
+
+@pytest.mark.parametrize("origin", [
+    {}, {"socket": "relative", "pane": "%7", "pane_pid": 123},
+    {"socket": "/tmp/wx-test.sock", "pane": "other", "pane_pid": 123},
+    {"socket": "/tmp/wx-test.sock", "pane": "%7", "pane_pid": "bad"},
+])
+def test_delivery_refuses_a_missing_or_invalid_record_without_calling_tmux(origin, monkeypatch):
+    monkeypatch.setattr(wx.subprocess, "run", lambda *args, **kwargs: pytest.fail("tmux must not be called"))
+    assert wx.deliver_codex_tmux({"tmux": origin} if origin else {}, "回复")[0] is False
+
+
+@pytest.mark.parametrize("state,why", [
+    ({"reported_pane": "%8"}, "pane changed"),
+    ({"reported_pid": 999}, "pane changed"),
+    ({"command": "bash"}, "foreground is not codex"),
+    ({"ps": "456 Sl+  bash\n"}, "foreground is not codex"),
+    ({"dead": "1"}, "pane is dead"),
+    ({"mode": "1"}, "pane is in a mode"),
+    ({"alternate": "0"}, "codex screen is not active"),
+    ({"screen": IDLE + "• Working (5s • esc to interrupt)\n"}, "codex is busy or its composer is not empty"),
+    ({"screen": "› 已有草稿\n? for shortcuts\n"}, "codex is busy or its composer is not empty"),
+])
+def test_delivery_refuses_a_changed_wrong_or_busy_pane(state, why, monkeypatch):
+    tmux = FakeTmux(**state)
+    monkeypatch.setattr(wx.subprocess, "run", tmux)
+    assert wx.deliver_codex_tmux({"tmux": ORIGIN}, "回复") == (False, why)
+    assert tmux.commands("load-buffer") == [] and tmux.commands("send-keys") == []
+
+
+@pytest.mark.parametrize("failed,why", [
+    ("display-message", "pane not found"),
+    ("ps", "foreground is not codex"),
+    ("capture-pane", "codex is busy or its composer is not empty"),
+    ("load-buffer", "load buffer failed"),
+    ("paste-buffer", "paste failed"),
+    ("send-keys", "enter failed"),
+])
+def test_delivery_refuses_every_tmux_or_process_query_failure(failed, why, monkeypatch):
+    tmux = FakeTmux()
+    tmux.fail.add(failed)
+    monkeypatch.setattr(wx.subprocess, "run", tmux)
+    assert wx.deliver_codex_tmux({"tmux": ORIGIN}, "回复") == (False, why)
+    assert len(tmux.commands("send-keys")) == (1 if failed == "send-keys" else 0)
+    if failed in {"load-buffer", "paste-buffer", "send-keys"}:
+        assert len(tmux.commands("delete-buffer")) == 1
+
+
+def test_delivery_refuses_malformed_pane_metadata(monkeypatch):
+    shown = subprocess.CompletedProcess([], 0, "not enough fields\n", "")
+    monkeypatch.setattr(wx, "tmux_call", lambda *args, **kwargs: shown)
+    assert wx.deliver_codex_tmux({"tmux": ORIGIN}, "回复") == (False, "pane not found")
+
+
+def test_a_native_codex_foreground_command_needs_no_node_process_lookup(monkeypatch):
+    tmux = FakeTmux(command="codex")
+    tmux.fail.add("ps")
+    monkeypatch.setattr(wx.subprocess, "run", tmux)
+    assert wx.deliver_codex_tmux({"tmux": ORIGIN}, "回复") == (True, "")
+    assert all(argv[0] != "ps" for argv in tmux.calls)
+
+
+def test_delivery_also_refuses_operating_system_errors_and_empty_plain_text(monkeypatch):
+    original = wx.tmux_call
+    monkeypatch.setattr(wx, "tmux_call", lambda *args, **kwargs: None)
+    assert wx.deliver_codex_tmux({"tmux": ORIGIN}, "回复") == (False, "pane not found")
+    monkeypatch.setattr(wx, "tmux_call", original)
+    tmux = FakeTmux()
+    monkeypatch.setattr(wx.subprocess, "run", tmux)
+    assert wx.deliver_codex_tmux({"tmux": ORIGIN}, "\x1b[31m\x00") == (False, "reply has no plain text")
+
+
+def test_terminal_control_sequences_are_removed_but_line_breaks_survive():
+    assert wx.without_terminal_controls("甲\x1b[31m乙\x1b[0m\n丙\x00\x7f\x9b2J丁") == "甲乙\n丙丁"
+    assert wx.without_terminal_controls("甲\x1b]0;标题\a乙\x1bP私有串\x1b\\丙") == "甲乙丙"
+    assert wx.without_terminal_controls("甲\x1b]没有结束") == "甲"
 
 
 def test_what_codex_hands_its_notify_program_at_a_turn_s_end_is_told_of_and_left_a_listener(rigged, monkeypatch):
@@ -422,6 +603,7 @@ def test_codex_s_notify_program_ignores_what_is_not_a_turn_that_ended_and_framew
 
 def test_the_listener_carries_the_person_s_answer_back_into_the_codex_session_or_says_it_could_not(rigged, capsys, monkeypatch):
     chat, _, channel = rigged
+    monkeypatch.setattr(wx, "codex_daemon_running", lambda: False)
     wx.main(["codex", codex_turn(), "--listen", "600"], channel)
     ident = channel.asks()[-1]["id"]
     ran = []
@@ -435,7 +617,10 @@ def test_the_listener_carries_the_person_s_answer_back_into_the_codex_session_or
     assert wx.main(["codex-listen", "--thread", "th-1", "--id", ident, "--listen", "60", "--every", "10"], channel) == 0
     assert len(ran) == 1 and ran[0][:3] == ["codex", "queue", "--thread"] and ran[0][3] == "th-1"
     assert "再把测试补上" in ran[0][ran[0].index("--message") + 1] and ran[0][-1] == "--resume"
-    assert channel.asks()[-1]["carried"] == {"how": "codex queue", "ok": True, "said": "queued", "at": channel.asks()[-1]["carried"]["at"]}
+    carried = channel.asks()[-1]["carried"]
+    assert carried == {"how": "codex queue", "ok": True, "said": "queued", "at": carried["at"],
+                       "tmux_refusal": "no pane recorded", "woke": False}
+    assert "正在运行的终端没有被唤醒" in chat.messages[-1]["content"]
 
     def failing(argv, **_):
         return subprocess.CompletedProcess(argv, 1, "", "no such thread")
@@ -448,6 +633,76 @@ def test_the_listener_carries_the_person_s_answer_back_into_the_codex_session_or
     assert wx.main(["codex-listen", "--thread", "th-2", "--id", second, "--listen", "60", "--every", "10"], channel) == 0
     assert channel.asks()[-1]["carried"]["ok"] is False
     assert "没能送回 Codex 的那个会话" in chat.messages[-1]["content"] and "no such thread" in chat.messages[-1]["content"]
+
+
+def test_without_a_daemon_the_listener_wakes_the_recorded_idle_codex_pane(rigged, monkeypatch):
+    chat, _, channel = rigged
+    tmux = FakeTmux()
+    monkeypatch.setattr(wx.subprocess, "run", tmux)
+    monkeypatch.setattr(wx.subprocess, "Popen", lambda *args, **kwargs: None)
+    monkeypatch.setattr(wx, "codex_daemon_running", lambda: False)
+    monkeypatch.setenv("TMUX", "/tmp/wx-test.sock,99,0")
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    wx.main(["codex", codex_turn(), "--listen", "0"], channel)
+    ident = channel.asks()[-1]["id"]
+    chat.after_listings(2, lambda: chat.person_replies_in_thread(ident, "第一行\n第二行"))
+    assert wx.main(["codex-listen", "--thread", "th-1", "--id", ident, "--listen", "60", "--every", "10"], channel) == 0
+    carried = channel.asks()[-1]["carried"]
+    assert carried["how"] == "tmux paste" and carried["ok"] is True and carried["woke"] is True
+    assert "第一行\n第二行" in next(iter(tmux.inputs.values()))
+    assert all(argv[0] != "codex" for argv in tmux.calls), "a delivered reply is not queued a second time"
+
+
+def test_a_running_daemon_keeps_the_original_queue_route_and_never_touches_tmux(rigged, monkeypatch):
+    chat, _, channel = rigged
+    tmux = FakeTmux()
+    monkeypatch.setattr(wx.subprocess, "run", tmux)
+    monkeypatch.setattr(wx.subprocess, "Popen", lambda *args, **kwargs: None)
+    monkeypatch.setenv("TMUX", "/tmp/wx-test.sock,99,0")
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    wx.main(["codex", codex_turn(), "--listen", "0"], channel)
+    ident = channel.asks()[-1]["id"]
+    chat.after_listings(2, lambda: chat.person_replies_in_thread(ident, "继续"))
+    ran = []
+
+    def queue(argv, **kwargs):
+        ran.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "queued and resumed", "")
+
+    monkeypatch.setattr(wx, "codex_daemon_running", lambda: True)
+    monkeypatch.setattr(wx.subprocess, "run", queue)
+    assert wx.main(["codex-listen", "--thread", "th-1", "--id", ident, "--listen", "60", "--every", "10"], channel) == 0
+    assert len(ran) == 1 and ran[0][:2] == ["codex", "queue"] and ran[0][-1] == "--resume"
+    assert channel.asks()[-1]["carried"]["how"] == "codex queue"
+    assert "woke" not in channel.asks()[-1]["carried"], "a successful queue command alone is not proof that a resume happened"
+
+
+def test_the_daemon_probe_is_read_only_and_failures_mean_no_daemon(monkeypatch):
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0 if len(seen) == 1 else 1, "", "")
+
+    monkeypatch.setattr(wx.subprocess, "run", run)
+    assert wx.codex_daemon_running() is True
+    assert wx.codex_daemon_running() is False
+    assert seen == [["codex", "app-server", "daemon", "version"]] * 2
+
+    def broken(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 20)
+
+    monkeypatch.setattr(wx.subprocess, "run", broken)
+    assert wx.codex_daemon_running() is False
+
+
+def test_the_original_queue_route_reports_an_operating_system_error(monkeypatch):
+    def broken(argv, **kwargs):
+        raise OSError("codex missing")
+
+    monkeypatch.setattr(wx.subprocess, "run", broken)
+    carried, said = wx.codex_queue("th-1", "回复")
+    assert carried is False and said == "OSError: codex missing"
 
 
 def test_a_hook_that_cannot_read_its_input_or_has_no_chat_troubles_nobody(rigged, monkeypatch):
