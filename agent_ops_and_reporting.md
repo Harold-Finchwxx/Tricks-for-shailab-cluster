@@ -228,7 +228,8 @@ tmux，并向 Codex 子进程注入项目根。它不修改 `/root` 配置、不
   | regulator、auditor | `qodercn-review/configured`、`qodercn-research/configured` | 未实测 | `kimi-native-acp/k3.1-pro` |
 
   “未实测”的格子不是不能用，是这几天没有在真实 hmz 任务里跑过；用之前先小跑一次。
-- hmz 自己不会自动换账号：任务因限流失败后，是 agent 按这一条改角色模型再启动。让 hmz 在限流时自己换账号重跑，是一个尚未做的后续项。
+- **hmsup 契约启动的任务被限流时会自己换账号**（2026-12-09 起，hmz 标签 `wx-switch-2-20261209T024416Z`，用三个探针任务在装入的版本上实测通过）：在契约里写上 `fallbacks:`（每个角色一组备用账号，按先后），任务因限流失败时 hmsup 把出问题的账号上的角色换到下一个备用账号，自己重新启动，并发一条通知。同一种 agent 工具内换账号（例如 QoderCN 上从 GLM 到 Kimi）时从保存的断点接着跑；换到另一种工具（例如到 Codex）时是从头启动，单独跑的循环（`rlcr2`、`rlcr2-dual`）要在 `params` 里写 `adopt: true` 才会接着原来的循环做，manager 管的项目不用写。每个角色最多换的次数等于它备用账号的个数。写法、怎么判断、边界，见 hmz 项目的 `docs/generic-7x24-supervisor.md` 第 29 节。
+- hmz24 那条路不换账号：任务因限流失败后，是 agent 按这一条改角色模型再启动。
 - **待镜像保存/生产备份**：`/root/.qoder-cn/AGENTS.md` 与 `/root/.codex/AGENTS.md` 里新增的这一节在 `/root`，开发机重建后可能丢失。
 
 ### 2026-10-08：原生 RLCR 中文长提示参数限制修复
