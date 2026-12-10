@@ -63,6 +63,24 @@ Hugging Face 与 ModelScope 的集群直连、镜像、认证、断点续传和�
 
 ---
 
+### 1.5 tmux 人工接入
+
+Agent 直接创建供用户接入的分离会话时，显式使用用户的 socket：
+
+```bash
+mkdir -p "$HOME/.tmux"
+tmux -S "$HOME/.tmux/default" new-session -d -s agent-work
+tmux -S "$HOME/.tmux/default" ls
+```
+
+把 `agent-work` 换成这次任务的会话名，并在交接时告知用户。Bash 和 Zsh 的 `tl` 列出该 socket 的会话，`ta agent-work` 接入。Agent 查询或操作同一个会话时也要带 `-S "$HOME/.tmux/default"`。
+
+已有会话若在 tmux 外用未带 `-S` 的命令创建，可从普通终端用 `tmux ls` 查找，再用 `tmux attach -t agent-work` 接入。两组命令连接的服务端可以不同。Humanize、`day-panel` 和其他管理自己 tmux 会话的工具沿用其原有命令及 socket。
+
+**全局环境同步（强制）**：此后任何全局环境变量或等效全局配置发生变化（尤其是 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 及其小写形式等网络代理），除更新 shell 启动配置外，必须同时更新所有仍在使用的 tmux 服务器的全局环境，以及需要继承新配置的现存会话环境；变量被删除或清空时，也必须移除 tmux 中残留的旧值。变更后立即核验新窗格或新任务读取到的新环境，核验时只显示变量名和脱敏状态，不得泄露代理口令等敏感值。tmux 环境更新不会改变已在运行的进程；需要新环境的任务必须显式传入新值或按授权重新拉起，不得假定其自动继承。
+
+本规则同步到 Codex、QoderCN、Claude Code、Cursor 的约束入口及团队环境速查。开发机的 `/root/.codex/AGENTS.md` 和 `/root/.qoder-cn/AGENTS.md` 需随镜像保存，个人 PVC 保留副本。
+
 ## 2. 系统镜像体积限制 vs 大目录存放
 
 开发机**可保存的系统配置镜像体积有限**。
@@ -193,7 +211,7 @@ tmux，并向 Codex 子进程注入项目根。它不修改 `/root` 配置、不
 不修改 Humanize RLCR state，也不承担开发机重启后的系统级自启动。
 
 运行选择：长期、计划已确定、可信 Git 项目的 7×24 无人值守任务优先
-`humanize24`；交互、短任务、需求未稳定、陌生仓库或高风险操作优先原生 Humanize。
+`hmz24`（2026-12-05 起的全局安装入口，见 6.2 节；旧的 `humanize24` 仍可用）；交互、短任务、需求未稳定、陌生仓库或高风险操作优先原生 Humanize。
 `gen-plan` / `refine-plan` 完成报告必须自动输出选择建议、实际项目/计划路径、命令及
 参数；原生 RLCR 启动前必须提示当前是原生模式，但不得静默改用另一模式。
 
@@ -209,6 +227,30 @@ tmux，并向 Codex 子进程注入项目根。它不修改 `/root` 配置、不
   延迟，但重启 replay 与 event ID 去重保持幂等。`PHASE_READY` progress 可为 0。
 - 报告发布会把已有目录收紧为 0700，适用于当前单用户个人根；未来多读取者须先
   重审权限。陌生日期目录文件保守保留，报告补生成不承担目录自愈。
+
+### 6.2 hmz 全局安装入口与 `.bashrc` 自动启动（2026-12-05）
+
+- `/wangxuanxu/bin/{hmz,hmz-personal,hmz24,hmz24-cn,hmsup}` 自 2026-12-05 14:28 UTC
+  起指向全局安装：程序 `/wangxuanxu/.local/lib/hmz/0.3.0/`，状态
+  `/wangxuanxu/.local/state/{hmz,hmsup}/`。原指向（旧测试安装）记在
+  `/wangxuanxu/.local/state/hmz/activation.json`，`integrations/install_global.py deactivate`
+  可切回。`humanize24` 入口不变。
+- 旧测试安装于同日 15:11 UTC 退役：删除 `project/humanize-workflow-evolution/outputs/personal-runtime*`、
+  该仓库的 `bin/` 与 397 个指向旧运行时的项目软链；该仓库的 `.venv` 只留作开发测试环境。
+  删除前它的 `/root` 配置备份与历史运行记录各留了一份在 `/wangxuanxu/.local/state/` 下
+  （`humanize-root-config-backups/`、`hmz-test-install-records-20261205.tar.gz`），都含凭据或会话内容。
+- `/root/.bashrc` 末尾追加两行：一行注释，一行
+  `[ -x /wangxuanxu/bin/hmsup ] && /wangxuanxu/bin/hmsup up --quiet`。它只在入口存在时
+  执行，把 hmz 任务监督的 guard 拉起来；guard 已在运行时不输出任何内容。除此之外
+  `.bashrc` 逐字节未变，重复执行安装命令不会重复添加。
+- `/root/.qoder-cn/AGENTS.md` 增加"hmz 任务监督（强制）"一节：开发机重建后执行一次
+  `hmsup up`；不要杀 guard、任务的 watcher，以及 `hmsup-*`、`hmz24*` 的 tmux 会话。
+- 同步入口：`/wam-model/wangxuanxu/codex-home/AGENTS.md`（速查表与个人 PVC 目录清单）、
+  `/wam-model/wangxuanxu/ENVIRONMENT.md`、`/wangxuanxu/tricks-for-cluster/hmz_personal_migration_zh.md`。
+- **7×24 的建议改为 `hmz24`（2026-12-05，用户决定）。** `/root/.codex/AGENTS.md`、`/wangxuanxu/.codex/AGENTS.md`、`/wam-model/wangxuanxu/codex-home/AGENTS.md` 与本文件第 6 节里"长期、计划已确定、可信 Git 项目的 7×24 无人值守任务"的建议，由 `humanize24` 改为 `hmz24`；命令按 `hmz24` 的真实参数写（`start` 带 `--duration`，默认一天）。`humanize24` 仍可用，它的说明保留为旧入口的参考。`/root/.codex/AGENTS.md` 的改动在 `/root`，**待镜像保存**。
+- **待镜像保存/生产备份**：`.bashrc`、`/root/.qoder-cn/AGENTS.md` 与 `/root/.codex/AGENTS.md` 的改动在 `/root`，
+  开发机重建后可能丢失；全局安装本身与它的状态在个人 PVC，不受影响。没有保存镜像时，
+  重建后要手动执行一次 `hmsup up`。
 
 ### 6.3 模型账号并发与限流时换账号（2026-12-08，用户决定）
 

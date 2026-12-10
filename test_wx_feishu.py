@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import time
 from pathlib import Path
 import sys
 
@@ -34,7 +35,8 @@ class Chat:
 
     def _add(self, sender: dict, content: str, kind: str = "text", thread: str = "") -> dict:
         one = {"message_id": f"om_{len(self.messages) + 1}", "message_position": str(len(self.messages) + 1),
-               "create_time": "2026-12-07 16:00", "sender": dict(sender), "content": content, "msg_type": kind}
+               "create_time": time.strftime("%Y-%m-%d %H:%M", time.gmtime()), "sender": dict(sender),
+               "content": content, "msg_type": kind}
         if thread:
             one["thread_id"] = thread
             one["thread_replies"] = [dict(one)]
@@ -73,7 +75,11 @@ class Chat:
                 if self.listings == count:
                     doing()
                     self.scheduled.remove((count, doing))
-            return {"ok": True, "data": {"messages": [dict(one) for one in self.messages]}}
+            # As the real listing does: one page, from the end asked for.
+            order = argv[argv.index("--order") + 1] if "--order" in argv else "asc"
+            size = int(argv[argv.index("--page-size") + 1]) if "--page-size" in argv else 50
+            rows = list(reversed(self.messages)) if order == "desc" else list(self.messages)
+            return {"ok": True, "data": {"messages": [dict(one) for one in rows[:size]]}}
         return {"ok": False, "error": {"message": "unknown"}}
 
 
@@ -196,6 +202,56 @@ def test_a_reply_that_came_in_the_thread_is_acknowledged_in_it(rigged, capsys):
     assert len(said) == 1 and said[0][said[0].index("--message-id") + 1] == "om_1"
     assert said[0][said[0].index("--text") + 1] == "已收到你的回复，agent 接着处理。"
     assert channel.asks()[0]["answers"][0]["where"] == "thread"
+
+
+def test_the_listing_holds_the_newest_fifty_and_is_given_oldest_first(rigged):
+    chat, _, channel = rigged
+    for number in range(60):
+        chat._add(APP, f"第 {number} 条")
+    rows = channel.timeline()
+    assert [int(one["message_position"]) for one in rows] == list(range(11, 61)), "the newest fifty, oldest first"
+    assert chat.calls[-1][chat.calls[-1].index("--order") + 1] == "desc"
+
+
+def test_in_a_long_chat_an_ask_is_found_and_what_was_typed_days_before_does_not_answer_it(rigged, capsys):
+    """What happened on 2026-12-09: past the fiftieth message no ask was in the listing, and two
+    messages left by a test two days before answered every ask the moment it was sent."""
+    chat, _, channel = rigged
+    early, early_too = chat.person_says("1"), chat.person_says("第二条：改成乙")
+    early["create_time"] = early_too["create_time"] = "2026-12-07 16:11"
+    for number in range(58):
+        chat._add(APP, f"第 {number} 条")
+    code = wx.main(["ask", "现在重启吗？", "--choices", "现在重启|先不重启", "--wait", "0", "--from", "demo", "--no-ack"], channel)
+    said = channel.asks()[-1]
+    assert (code, said["position"], said["answers"]) == (wx.NO_REPLY, 61, []), "found where it stands, and answered by nothing older"
+    assert "第二条" not in capsys.readouterr().out
+    chat.person_says("现在重启")
+    code = wx.main(["check"], channel)
+    assert code == 0 and "现在重启" in capsys.readouterr().out, "a reply typed after it still reaches it"
+
+
+def test_nothing_typed_before_an_ask_answers_it_where_its_place_is_not_known(rigged):
+    chat, _, channel = rigged
+    early = chat.person_says("1")
+    early["create_time"] = "2026-12-09 15:30"
+    ask = {"id": "om_not_listed_yet", "position": 0, "thread": "", "at": wx.stamp(), "question": "问", "choices": [], "answers": []}
+    assert channel.answers(ask, [one for one in chat.messages if one is not early] + [dict(early, message_position="99")]) == []
+    same_minute = chat.person_says("1")
+    found = channel.answers(ask, chat.messages)
+    assert [one["text"] for one in found] == ["1"] and found[0]["id"] == same_minute["message_id"]
+
+
+def test_a_number_typed_behind_the_name_of_who_it_answers_is_that_choice(rigged, capsys):
+    """How replies came on 2026-12-09 and 12-10: "@王炫绪的飞书 CLI（集群开发机） 1", in the topic."""
+    chat, clock, channel = rigged
+    clock.sleep = lambda seconds: None
+    chat.after_listings(1, lambda: chat.person_replies_in_thread(chat.messages[-1]["message_id"], "@王炫绪的飞书 CLI（集群开发机） 1"))
+    code = wx.main(["ask", "现在重启吗？", "--choices", "现在重启|先不重启", "--wait", "60", "--from", "demo", "--no-ack"], channel)
+    out = capsys.readouterr().out.splitlines()
+    assert code == wx.REPLY_CAME and out[0].endswith(" 1") and out[1] == "（对应选项：现在重启）", out
+    chat.person_replies_in_thread(chat.messages[-1]["message_id"], "@王炫绪的飞书 CLI（集群开发机）")
+    assert wx.matched("@王炫绪的飞书 CLI（集群开发机）", ["现在重启", "先不重启"]) == "", "a bare mention names nothing"
+    assert wx.matched("@某人 第 2 条那个改成乙 3", ["甲", "乙", "丙"]) == "", "words around the number are the person's own: left to them"
 
 
 def test_when_nobody_answers_within_the_wait_it_says_so_and_the_ask_stays(rigged, capsys):

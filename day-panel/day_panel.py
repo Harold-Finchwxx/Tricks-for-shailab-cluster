@@ -35,6 +35,9 @@ class Pane:
     title: str
     command: str
     enabled: bool = True
+    # Preferred height for a pane stacked beside the main one.
+    # Kept across window resizes so a short pane is not clipped.
+    rows: int | None = None
 
 
 def _die(msg: str, code: int = 2) -> None:
@@ -63,9 +66,12 @@ def load_config() -> tuple[str, list[Pane], Path]:
         title = str(item.get("title") or pid).strip()
         command = str(item.get("command") or "").strip()
         enabled = bool(item.get("enabled", True))
+        rows = _parse_rows(item.get("rows"))
         if not pid or not command:
             continue
-        panes.append(Pane(id=pid, title=title, command=command, enabled=enabled))
+        panes.append(
+            Pane(id=pid, title=title, command=command, enabled=enabled, rows=rows)
+        )
     active = [p for p in panes if p.enabled]
     if not active:
         _die(f"no enabled panes in {path}")
@@ -85,8 +91,83 @@ def tmux(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return result
 
 
+def _parse_rows(value: Any) -> int | None:
+    if value is None or value is False:
+        return None
+    try:
+        rows = int(value)
+    except (TypeError, ValueError):
+        return None
+    return rows if rows > 0 else None
+
+
 def session_exists(name: str) -> bool:
     return tmux("has-session", "-t", name, check=False).returncode == 0
+
+
+def _window_height(session: str) -> int:
+    result = tmux(
+        "display-message",
+        "-p",
+        "-t",
+        f"{session}:status",
+        "#{window_height}",
+        check=False,
+    )
+    try:
+        return int(result.stdout.strip())
+    except ValueError:
+        return 0
+
+
+def apply_pane_rows(session: str, panes: list[Pane]) -> None:
+    """Give stacked panes their preferred height.
+
+    main-vertical keeps the first pane full height on the left and stacks the
+    rest. Extra window rows otherwise pile onto the top-right pane and crush
+    the bottom one (output-rate). Reapply after each client resize.
+    """
+    if len(panes) < 3:
+        return
+    hinted = [(index, pane.rows) for index, pane in enumerate(panes) if pane.rows and index > 0]
+    if not hinted:
+        return
+    height = _window_height(session)
+    if height <= 0:
+        return
+    # One border between the two stacked side panes.
+    border = 1
+    # cn-usage is about 22 lines; keep it intact when the window is tall enough.
+    sibling_min = 22
+    for index, requested in hinted:
+        if height - border >= requested + sibling_min:
+            target = requested
+        else:
+            target = max(8, (height - border) * 55 // 100)
+        tmux(
+            "resize-pane",
+            "-t",
+            f"{session}:status.{index}",
+            "-y",
+            str(target),
+            check=False,
+        )
+
+
+def install_layout_hook(session: str, panes: list[Pane]) -> None:
+    if not any(pane.rows and panes.index(pane) > 0 for pane in panes):
+        tmux("set-hook", "-u", "-t", session, "client-resized", check=False)
+        return
+    script = Path(__file__).resolve()
+    inner = f"python3 {shlex.quote(str(script))} relayout"
+    tmux(
+        "set-hook",
+        "-t",
+        session,
+        "client-resized",
+        f"run-shell {shlex.quote(inner)}",
+        check=False,
+    )
 
 
 def _shell_command(pane: Pane) -> str:
@@ -129,6 +210,13 @@ def start_session(session: str, panes: list[Pane]) -> None:
     tmux("select-pane", "-t", f"{session}:status.0", check=False)
 
 
+def ensure_layout(session: str, panes: list[Pane]) -> None:
+    if not session_exists(session):
+        return
+    install_layout_hook(session, panes)
+    apply_pane_rows(session, panes)
+
+
 def stop_session(session: str) -> None:
     if not session_exists(session):
         print(f"day-panel: already off ({session})")
@@ -149,6 +237,7 @@ def cmd_on(attach: bool) -> int:
     session, panes, cfg = load_config()
     created = not session_exists(session)
     start_session(session, panes)
+    ensure_layout(session, panes)
     print(
         f"day-panel: {'started' if created else 'already running'} "
         f"({session}, {len(panes)} panes, config={cfg})"
@@ -172,7 +261,8 @@ def cmd_status() -> int:
     print(f"config:  {cfg}")
     print("panes:")
     for pane in panes:
-        print(f"  - {pane.id}: {pane.title} :: {pane.command}")
+        rows = f" rows={pane.rows}" if pane.rows else ""
+        print(f"  - {pane.id}: {pane.title}{rows} :: {pane.command}")
     if running:
         listed = tmux(
             "list-panes",
@@ -218,8 +308,8 @@ def build_parser() -> argparse.ArgumentParser:
         "action",
         nargs="?",
         default="on",
-        choices=("on", "off", "attach", "status", "list"),
-        help="on=启动/附着, off=关闭, attach=附着, status=状态, list=窗格列表（默认 on）",
+        choices=("on", "off", "attach", "status", "list", "relayout"),
+        help="on=启动/附着, off=关闭, attach=附着, status=状态, list=窗格列表, relayout=按配置重排高度（默认 on）",
     )
     p.add_argument(
         "--no-attach",
@@ -243,6 +333,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status()
     if args.action == "list":
         return cmd_list()
+    if args.action == "relayout":
+        session, panes, _ = load_config()
+        ensure_layout(session, panes)
+        return 0
     _die(f"unknown action: {args.action}")
     return 2
 

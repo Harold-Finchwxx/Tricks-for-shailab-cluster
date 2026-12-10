@@ -249,3 +249,13 @@ auth 已恢复时：**取消悬挂的 login**，不要并行再开一个 device 
 ## 2026-11-28：Kimi 国内直连恢复（同型号，不替换审查能力）
 
 Kimi订阅用量ACTIVE不等于Qoder预设可调用。本次海外api.kimi.ai模型目录403，国内api.kimi.com目录200且含k3.1-pro；国内Responses最小high请求200/completed。Qoder旧自定义通道401、原生kmodel_latest403，不能据此断言Kimi套餐过期。通过官方`/model`→Custom→Add→OpenAI-compatible→Responses向导，明确Base URL为`https://api.kimi.com/coding/v1`、Model ID为`k3.1-pro`，声明支持high并用调用参数`--reasoning-effort high`；新名字用于避免旧路由名称歧义。凭据只交官方向导，不能写项目/工具输入/日志；用户设置文件权限收紧0600。用Qoder同型号最小请求实际exit0后，才用Humanize官方模型helper切当前会话并在同轮重试完整审查。不要手工写BYOK字段，不把小请求/模型列表当独立审查通过。Qoder用量字段可能报告0，未测成本保持UNKNOWN。官方依据：https://docs.qoder.cn/cli/custom-models 及 https://www.kimi.com/code/docs/third-party-tools/codex 。
+
+## 2026-12-01：旧Codex父进程保留旧代理导致原生Stop启动超时
+
+roboatom-2d-audit R52两次原生审查分别181/180秒exit1，raw为空，客户端显示critical undefined。底层qodercli日志确认userinfo/model-list/endpoint-election连续TimeoutError，proxy配置仍为旧10.1.20.50:23128；同日成功R51日志使用统一域名proxy.pjlab.org.cn:23128。当前登录shell统一代理访问网关userinfo（不带模型token）立即401，可达性正常；不能因此声称模型认证或推理已通过。未观察到credential.clear，不应无证据重登录。
+
+本机原生Stop的command改为`bash -lc "exec /root/.agents/skills/humanize/hooks/loop-codex-stop-hook.sh"`，由既有.profile→.bashrc刷新个人代理后执行同一hook，避免旧长寿命父进程覆盖新配置。配置原字节备份及模拟旧父代理恢复检查见项目outputs/pipeline-compression-campaign-r52-v1/native-review-attempt-2-failed/。模型/effort/timeout/循环状态均不改；真实原生评审恢复尚待下一次Stop验证。这是当前镜像配置，需保存镜像；不把环境自检当审查通过。
+
+### 同日复验修正：当前会话未采用入口JSON热修改
+
+第三次原生调用仍记录旧代理，证明不能依赖已运行Codex会话热加载hooks.json。已撤回登录shell入口改动，转而修复实际共享解析函数`humanize_qoder_explicit_proxy_url`：仅匹配已退役10.1.20.50:23128且bashrc提供统一域名时刷新，含URL末尾斜杠；其他自定义显式代理不动。仓库与安装副本9项synthetic检查均PASS，root HOME pin+不读profile的旧父环境实测也PASS，修复在Harold-Finchwxx/humanize-codex-qoder本地维护仓库同步，未推送。真实模型审查仍待后续Stop，不能以status成功替代。需保存镜像，并保留维护仓库修复以免升级覆盖。

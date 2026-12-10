@@ -28,6 +28,7 @@ Exit codes of `ask`: 0 a reply came; 3 none came within the wait; 2 the message 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -187,11 +188,17 @@ class Channel:
         return bool(said.get("ok"))
 
     def timeline(self) -> list[dict[str, Any]]:
-        """The chat's messages, oldest first, with what each ask's thread holds."""
+        """The chat's newest fifty messages, oldest first, with what each ask's thread holds.
+
+        Asked for oldest first, the listing is the chat's first page from its beginning: from the
+        fiftieth message on it held nothing of the day. An ask could not be found in it, and its
+        place being unknown, what the person had typed days before answered it -- every time.
+        """
         said = self.ask(["im", "+chat-messages-list", "--as", self.who, "--chat-id", self.chat,
-                         "--order", "asc", "--page-size", "50", "--no-reactions"])
+                         "--order", "desc", "--page-size", "50", "--no-reactions"])
         held = said.get("data") if said.get("ok") else None
-        return [one for one in (held or {}).get("messages", []) if isinstance(one, dict)] if isinstance(held, dict) else []
+        found = [one for one in (held or {}).get("messages", []) if isinstance(one, dict)] if isinstance(held, dict) else []
+        return list(reversed(found))
 
     def position_of(self, ident: str, messages: list[dict[str, Any]] | None = None) -> tuple[int, str]:
         """Where a message stands in the chat, and the thread under it where there is one."""
@@ -223,8 +230,15 @@ class Channel:
             self.send(ACK)
 
     def answers(self, ask: dict[str, Any], messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """What the person said to one ask that has not been read: in its thread, or after it in the chat."""
+        """What the person said to one ask that has not been read: in its thread, or after it in the chat.
+
+        A message typed before the ask was sent is no answer to it, whatever its place in the list. For
+        the first second or two the chat does not list a message just sent, and the ask's place is
+        not known; going by place alone then took whatever the person had typed earlier, every time.
+        """
+        self.refresh(ask, messages)
         mine = int(ask.get("position") or 0)
+        not_before = self._minute(ask.get("at"))
         read: set[str] = {str(one.get("id")) for one in ask.get("answers", [])}
         later = [int(one.get("position") or 0) for one in self.asks() if int(one.get("position") or 0) > mine]
         found: list[dict[str, Any]] = []
@@ -238,10 +252,21 @@ class Channel:
             at = int(one.get("message_position") or 0)
             if not self._is_person(one) or at <= mine or one.get("message_id") in read:
                 continue
+            made = self._minute(one.get("create_time"))
+            if not_before is not None and made is not None and made < not_before - SKEW:
+                continue
             if later and at > min(later):
                 continue
             found.append({"id": one.get("message_id"), "text": self._text(one), "where": "chat"})
         return found
+
+    @staticmethod
+    def _minute(given: Any) -> dt.datetime | None:
+        """When something was said, to the minute; None where it does not say."""
+        for shape in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%SZ"):
+            with contextlib.suppress(TypeError, ValueError):
+                return dt.datetime.strptime(str(given), shape).replace(tzinfo=dt.timezone.utc)
+        return None
 
     @staticmethod
     def _is_person(one: dict[str, Any]) -> bool:
@@ -278,6 +303,9 @@ CODEX_INTERNAL = ("Generate a concise, single-line task title",)
 
 #: How long after one notice an identical one is the same turn told of twice.
 SAME_AGAIN = 120.0
+#: How far apart this machine's clock and the chat's may be: a reply is never made before the ask,
+#: and to the minute it is read as made a little after it rather than thrown away for a slow clock.
+SKEW = dt.timedelta(minutes=5)
 
 
 def codex_internal(asked: list[str], said: str) -> bool:
@@ -856,6 +884,12 @@ def matched(reply: str, choices: list[str]) -> str:
     said = reply.strip()
     if not choices:
         return ""
+    # Typed in the topic of the ask, a reply names who it answers first: "@… 1". A name has
+    # spaces of its own, so the mention is whatever stands before the number that ends the
+    # reply -- and holds no digit, so that words with numbers of their own are left as written.
+    mentioned = re.match(r"^@\S[^0-9]*?\s+(?=[0-9]{1,2}\s*[.、:：)）]?\s*$)", said)
+    if mentioned:
+        said = said[mentioned.end():]
     number = re.match(r"^\s*([0-9]{1,2})\s*[.、:：)）]?\s*$", said)
     if number and 1 <= int(number.group(1)) <= len(choices):
         return choices[int(number.group(1)) - 1]

@@ -17,7 +17,7 @@ hmz24 status --project "$PWD"
 
 旧任务继续用原humanize24。禁止在同项目同时启动新旧活动循环。新框架使用独立HUMANIZE_HOME与TMPDIR，保留旧`.humanize`，不会借自动改名挪走旧状态。ACP和嵌套selector的费用/token计量有限，时间预算必须保留。测试全部关闭重置卡兑换；正式守护沿用原套餐账本，Kimi等无卡路线仅报告。
 
-本次新环境、入口和备份均位于团队工作区或个人PVC；新旧入口当前路由已分别核对。私人备份/认证副本/会话日志在项目`outputs/personal-runtime`，禁止提交或分享整个目录。未来升级hmz须重新验证私有driver；当前固定0.3.0。
+本次新环境、入口和备份均位于团队工作区或个人PVC；新旧入口当前路由已分别核对。私人备份/认证副本/会话日志在项目`outputs/personal-runtime`，禁止提交或分享整个目录。未来升级hmz须重新验证私有driver；当前固定0.3.0。**全局安装新版hmz成功后必须接入与workflow无关的通用7×24监督**（hmz原生不提供自动触发恢复、运行级重启与熔断、业务完成判定），通过五项验收才能称"全局安装成功"，仅hmz可用只能称"hmz已安装"；方案见项目`humanize-workflow-evolution/docs/generic-7x24-supervisor.md`（2026-12-04，实现进度见该项目`progress.md`）。
 
 04:13只读核对见项目 `outputs/final-source-integrity.json`：10批manifest基线覆盖230源，三项auth/cache变化仅按路径分类，未验证原因。04:33最终 `outputs/final-source-recheck.json` 另发现一项未归因`.bashrc`代理赋值变化；本case工具记录无关联，已保留未回滚，当前Codex出口复验通过。不宣称所有原配置字节均未变化。PRIVATE根目录为0700，备份文件0600、备份批次及保护根0700；复制模板目录存在0755例外，复制代码和部分CLI生成文件也非全部0600/0700，但均受PRIVATE根有效隔离，未发现组或其他用户可写项。勿据此分享整个私人目录。
 
@@ -46,3 +46,22 @@ Kimi Code k3.1-pro:high实现/Finalize＋QoderCN GLM-5.3-Flash两道独立评审
 ## 自定义角色上手/手册（2026-11-27）
 
 项目docs/hmz-roles-quickstart.md与hmz-roles-manual.md（22节）已交付；examples/custom-workflows提供两角色/三角色有界返修教学flow，官方fake检查38项通过，无真实调用。docs/assets/hmz-roles/explorer.html可单独离线查看角色/模型/能力映射，另有两SVG与预览图，43项浏览器/文档检查通过。真实Qoder builder反向组合和沙箱强度未实测，非个人RLCR替代品；源码与七日任务不改。
+
+## 通用监督器hmsup与hmz24改造（2026-12-04）
+
+`hmz24`的命令和参数不变，内部监督逻辑（跟随精确epic、重试与熔断、用量记账、完成判定）改调与workflow无关的`hmsup`。给长跑任务配guard的方法：`hmsup up --root <私有根>/supervision --json`，可重复执行；它启动的guard会在watcher死后按任务状态里记下的命令重新拉起。机器重建后执行同一条命令即可，时间预算会自动扣除停机时长。任务状态现在位于`<私有根>/supervision/<项目键16>/rlcr/`；`hmz24 status`里原`supervisor_pid`改名为`watcher_pid`，watcher被替换过的任务其`result`为空，完成与否以`.hmz/rlcr/<循环>/complete-state.md`为准。七日soak终态为failed（业务证据完整，唯一不满足的是监督器未报completed），不重跑。未做：真实模型下的新hmz24、全局安装的安装命令。**接手这个任务先读项目根目录的`HANDOFF.md`**（2026-12-04写，含已完成、未完成、待你决定的事项和操作陷阱）。详见项目`docs/generic-7x24-supervisor.md`第15、19、20节。
+
+## 全局安装（2026-12-05，已安装并切换入口）
+
+hmz 0.3.0 与个人层已按版本装到个人PVC，不再依赖团队盘上的项目`.venv`。标签`global-install-20261205T134714Z`（提交`8083dac`）。
+
+- 程序：`/wangxuanxu/.local/lib/hmz/0.3.0/`（venv、标签上的个人层代码、借用的旧Humanize文件、7个skill、五个入口脚本`entries/`、`deployment.json`、`INSTALL.json`）。
+- 状态：`/wangxuanxu/.local/state/hmz/`（home：设置、epic、会话、Qoder私有配置）与`/wangxuanxu/.local/state/hmsup/`（任务监督状态）。daemon套接字在`/tmp/hmz-p-…`，本机盘，重建即失，入口会自建。
+- 恢复=全新clone加一条命令：`git clone`私有仓库`Harold-Finchwxx/hmz-personal`并检出到标签，然后`/wangxuanxu/miniconda3/bin/python3.14 integrations/install_global.py install --tag <标签>`。从GitHub全新clone的恢复演练已通过（含三份不调用模型的真实e2e）；真实模型在新布局上的RLCR已通过（epic`…748e99`，640.7秒，0.298美元）。
+- 机器重建后执行一次`hmsup up`，guard会为每个进行中的任务拉起watcher。`/root/.bashrc`末尾已加一行自动执行它（在`/root`，需保存镜像才留得下来）。
+
+**入口已于2026-12-05 14:28 UTC切换**：`/wangxuanxu/bin/{hmz,hmz-personal,hmz24,hmz24-cn,hmsup}`指向全局安装，日常直接用`hmz`、`hmz24`、`hmsup`即可。切换前各入口的指向（旧测试安装）记在`/wangxuanxu/.local/state/hmz/activation.json`，切回用`… install_global.py deactivate`。guard由`hmsup up`启动，常驻在tmux会话`hmsup-<键>-guard`里，`hmsup status`查看。
+
+旧测试安装已于2026-12-05 15:11 UTC删除（`outputs/personal-runtime*`、本仓库`bin/`、397个指向旧运行时的项目软链、`/tmp`下它的两个daemon目录）；本仓库`.venv`只留作开发测试环境，不要再运行`personalize.py install`/`activate`。删除前留了两份底，都在`/wangxuanxu/.local/state/`下：`humanize-root-config-backups/`（旧安装对`/root`配置的10份快照，1924个文件逐一校验）与`hmz-test-install-records-20261205.tar.gz`（93个epic的历史运行记录，2531个条目解开回比）。两份都含凭据或会话内容，`0700`/`0600`，不需要时可以删除。
+
+新安装不是旧测试安装的搬家：humanize24库取生产快照（配额阈值默认1%，旧安装冻结在2%）、旧运行时的`qoder-cli.sh`取当前`/root`下的版本、默认builder取当前Codex配置（`gpt-6.2-sol`）、tmux会话名带`hmz24-alt-`前缀。经QoderCN用`kimi-code/`模型的私有配置已带入`/wangxuanxu/.local/state/hmz/qoder-kimi-code-config/`，这条路线在新布局下尚未真实调用。四份agent文档里"7×24优先`humanize24`"的建议已于同日改为`hmz24`。逐条见项目`docs/generic-7x24-supervisor.md`第21节。
